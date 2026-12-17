@@ -1,0 +1,15 @@
+{
+  "app_name": "WinAutoFix AI",
+  "version": "1.0.0",
+  "gemini_api_key_encrypted": "",
+  "gemini_model": "gemini-2.5-flash",
+  "auto_start": false,
+  "background_monitoring": true,
+  "monitor_interval_seconds": 60,
+  "cpu_alert_threshold": 90,
+  "ram_alert_threshold": 90,
+  "theme": "dark",
+  "language": "vi",
+  "capture_mode": "active_window",
+  "notify_on_auto_fix": true
+}
