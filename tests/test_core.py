@@ -175,5 +175,84 @@ class TestConfigAndLogger(unittest.TestCase):
         self.assertEqual(LOG_DATE_FORMAT, "%d/%m/%Y %H:%M:%S")
 
 
+class TestModelManager(unittest.TestCase):
+    def test_balanced_vs_high_quota_ordering(self) -> None:
+        from core.model_manager import (
+            MODE_AUTO_BALANCED,
+            MODE_AUTO_HIGH_QUOTA,
+            MODE_MANUAL,
+            ModelManager,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = ConfigManager(config_path=Path(tmp) / "config.json")
+            mm = ModelManager(cfg)
+
+            # Auto-balanced prioritizes flagship Flash first
+            cfg.set("model_selection_mode", MODE_AUTO_BALANCED)
+            balanced = mm.get_candidate_chain()
+            self.assertEqual(balanced[0].key, "gemini-3.8-flash")
+
+            # Auto-high-quota prioritizes 500 RPD Flash Lite first
+            cfg.set("model_selection_mode", MODE_AUTO_HIGH_QUOTA)
+            high_quota = mm.get_candidate_chain()
+            self.assertEqual(high_quota[0].key, "gemini-3.5-flash-lite")
+            self.assertEqual(high_quota[1].key, "gemini-3.1-flash-lite")
+
+            # Manual mode puts chosen model first + fallback chain when enabled
+            cfg.set("model_selection_mode", MODE_MANUAL)
+            cfg.set("gemini_model", "gemma-4-31b")
+            cfg.set("auto_model_fallback", True)
+            manual_fb = mm.get_candidate_chain()
+            self.assertEqual(manual_fb[0].key, "gemma-4-31b")
+            self.assertGreater(len(manual_fb), 1)
+
+            # Manual mode without fallback returns only the chosen model
+            cfg.set("auto_model_fallback", False)
+            manual_only = mm.get_candidate_chain()
+            self.assertEqual([m.key for m in manual_only], ["gemma-4-31b"])
+
+    def test_quota_exhaustion_auto_switches_to_next_model(self) -> None:
+        from core.model_manager import MODE_AUTO_BALANCED, ModelManager, classify_api_error
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = ConfigManager(config_path=Path(tmp) / "config.json")
+            cfg.set("model_selection_mode", MODE_AUTO_BALANCED)
+            mm = ModelManager(cfg)
+
+            first = mm.get_candidate_chain()[0]
+            self.assertEqual(first.key, "gemini-3.8-flash")
+
+            # Simulate 429 daily quota hit on first model
+            kind = classify_api_error(RuntimeError("429 RESOURCE_EXHAUSTED: Quota exceeded per day (RPD)"))
+            self.assertEqual(kind, "quota_rpd")
+            mm.record_failure(first.key, kind)
+
+            avail, _ = mm.is_model_available(first.key)
+            self.assertFalse(avail)
+
+            # Candidate chain automatically advances to the next healthy model
+            next_model = mm.get_candidate_chain()[0]
+            self.assertNotEqual(next_model.key, first.key)
+            self.assertEqual(next_model.key, "gemini-3.6-flash")
+
+            # Verify RPM exhaustion triggers auto-skip too
+            for _ in range(next_model.rpm_limit):
+                mm.record_success(next_model.key)
+            avail_rpm, _ = mm.is_model_available(next_model.key)
+            self.assertFalse(avail_rpm)
+            third_model = mm.get_candidate_chain()[0]
+            self.assertEqual(third_model.key, "gemini-3-flash")
+
+    def test_error_classification(self) -> None:
+        from core.model_manager import classify_api_error
+
+        self.assertEqual(classify_api_error(Exception("401 API_KEY_INVALID")), "auth")
+        self.assertEqual(classify_api_error(Exception("429 Too Many Requests")), "quota_rpm")
+        self.assertEqual(classify_api_error(Exception("429 quota exceeded per day")), "quota_rpd")
+        self.assertEqual(classify_api_error(Exception("404 models/foo is not found")), "not_found")
+        self.assertEqual(classify_api_error(Exception("503 Service Unavailable")), "overloaded")
+
+
 if __name__ == "__main__":
     unittest.main()

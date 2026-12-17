@@ -20,12 +20,24 @@ from core.logger import (
     get_resource_dir,
     read_log_entries,
 )
+from core.model_manager import (
+    MODE_AUTO_BALANCED,
+    MODE_AUTO_HIGH_QUOTA,
+    MODE_MANUAL,
+    ModelManager,
+)
 from core.printer_fix import PrinterDoctor
 from core.system_fix import SystemRepair
 from core.system_utils import elevate_as_admin, is_admin
 from ui.theme import COLORS, FONT_FAMILY, MONO_FONT
 
 logger = get_logger("Dashboard")
+
+MODEL_MODE_LABELS = {
+    MODE_AUTO_BALANCED: "Tự động thông minh (Flash -> Flash Lite -> Gemma)",
+    MODE_AUTO_HIGH_QUOTA: "Tự động tiết kiệm hạn mức (Ưu tiên 500–14.4K RPD)",
+    MODE_MANUAL: "Chọn model thủ công",
+}
 
 
 class DashboardWindow(ctk.CTkToplevel):
@@ -44,6 +56,7 @@ class DashboardWindow(ctk.CTkToplevel):
         on_printer_doctor: Callable[[], None],
         on_system_network_fix: Callable[[], None],
         on_quit_app: Callable[[], None],
+        model_manager: ModelManager | None = None,
     ) -> None:
         super().__init__(master)
         self.config = config
@@ -55,9 +68,11 @@ class DashboardWindow(ctk.CTkToplevel):
 
         self._sys_repair = SystemRepair()
         self._printer_doctor = PrinterDoctor()
-        self._ai_engine = AIEngine(config)
+        self._model_manager = model_manager or ModelManager(config)
+        self._ai_engine = AIEngine(config, model_manager=self._model_manager)
         self._metrics_job: str | None = None
         self._tool_busy = False
+        self._model_label_to_key: dict[str, str] = {}
 
         self.title("WinAutoFix AI — Bảng điều khiển")
         self.configure(fg_color=COLORS["bg_app"])
@@ -238,6 +253,8 @@ class DashboardWindow(ctk.CTkToplevel):
         self._active_tab = key
         if key == "logs":
             self._refresh_logs_view()
+        elif key == "settings":
+            self._refresh_model_quota_view()
 
     # ------------------------------------------------------------------
     # Tab 1: Overview & 1-Click Actions
@@ -754,7 +771,7 @@ class DashboardWindow(ctk.CTkToplevel):
             anchor="w",
         ).pack(fill="x", pady=(0, 14))
 
-        # --- Card 1: Gemini AI Configuration ---
+        # --- Card 1: Gemini AI & Multi-Model Auto-Failover Configuration ---
         ai_card = ctk.CTkFrame(
             page, fg_color=COLORS["bg_card"], border_width=1, border_color=COLORS["border"], corner_radius=12
         )
@@ -762,7 +779,7 @@ class DashboardWindow(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             ai_card,
-            text="🤖 Cấu hình AI (Google Gemini 2.5 Flash)",
+            text="🤖 Cấu hình AI & Chọn Model linh hoạt (Tự động chuyển khi hết hạn mức)",
             font=(FONT_FAMILY, 15, "bold"),
             text_color=COLORS["text_primary"],
             anchor="w",
@@ -770,7 +787,7 @@ class DashboardWindow(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             ai_card,
-            text="API Key được mã hóa cục bộ bằng Windows DPAPI theo tài khoản Windows của bạn (không lưu dạng chữ thường).",
+            text="API Key được mã hóa cục bộ bằng Windows DPAPI. Hỗ trợ đầy đủ Gemini 3.8/3.6/3.5/3.1/2.5, Hydrogen & Gemma 4.",
             font=(FONT_FAMILY, 12),
             text_color=COLORS["text_secondary"],
             anchor="w",
@@ -811,7 +828,7 @@ class DashboardWindow(ctk.CTkToplevel):
             btn_row,
             text="💾 Lưu API Key",
             height=36,
-            width=145,
+            width=135,
             font=(FONT_FAMILY, 13, "bold"),
             fg_color=COLORS["accent"],
             hover_color=COLORS["accent_hover"],
@@ -822,11 +839,22 @@ class DashboardWindow(ctk.CTkToplevel):
             btn_row,
             text="🔌 Kiểm tra kết nối AI",
             height=36,
-            width=175,
+            width=165,
             font=(FONT_FAMILY, 13, "bold"),
             fg_color=COLORS["purple"],
             hover_color=COLORS["purple_hover"],
             command=self._test_api_key_async,
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            btn_row,
+            text="🔄 Đồng bộ Model từ API",
+            height=36,
+            width=185,
+            font=(FONT_FAMILY, 13, "bold"),
+            fg_color=COLORS["success"],
+            hover_color="#15803D",
+            command=self._sync_models_async,
         ).pack(side="left")
 
         self._api_status_lbl = ctk.CTkLabel(
@@ -835,12 +863,57 @@ class DashboardWindow(ctk.CTkToplevel):
             font=(FONT_FAMILY, 12),
             text_color=COLORS["text_secondary"],
             anchor="w",
+            wraplength=650,
+            justify="left",
         )
-        self._api_status_lbl.pack(fill="x", padx=18, pady=(4, 14))
+        self._api_status_lbl.pack(fill="x", padx=18, pady=(4, 12))
+
+        # Model Selection Mode
+        mode_row = ctk.CTkFrame(ai_card, fg_color="transparent")
+        mode_row.pack(fill="x", padx=18, pady=(0, 10))
+        ctk.CTkLabel(
+            mode_row, text="Chế độ chọn Model:", font=(FONT_FAMILY, 13, "bold"), text_color=COLORS["text_primary"]
+        ).pack(side="left")
+
+        cur_mode = self.config.get("model_selection_mode", MODE_AUTO_BALANCED)
+        self._model_mode_menu = ctk.CTkOptionMenu(
+            mode_row,
+            values=list(MODEL_MODE_LABELS.values()),
+            command=self._on_model_mode_change,
+            width=360,
+        )
+        self._model_mode_menu.set(MODEL_MODE_LABELS.get(cur_mode, MODEL_MODE_LABELS[MODE_AUTO_BALANCED]))
+        self._model_mode_menu.pack(side="right")
+
+        # Preferred Model Selector
+        model_row = ctk.CTkFrame(ai_card, fg_color="transparent")
+        model_row.pack(fill="x", padx=18, pady=(0, 10))
+        ctk.CTkLabel(
+            model_row, text="Model ưu tiên (khi chọn thủ công):", font=(FONT_FAMILY, 13), text_color=COLORS["text_primary"]
+        ).pack(side="left")
+
+        self._model_menu = ctk.CTkOptionMenu(
+            model_row,
+            values=["Đang tải..."],
+            command=self._on_preferred_model_change,
+            width=360,
+        )
+        self._model_menu.pack(side="right")
+        self._reload_model_dropdown()
+
+        # Auto-Failover Switch
+        self._auto_fallback_var = ctk.BooleanVar(value=bool(self.config.get("auto_model_fallback", True)))
+        ctk.CTkSwitch(
+            ai_card,
+            text="Tự động kiểm tra hạn mức & chuyển sang model khác khi chạm RPM/RPD (429) hoặc quá tải (503)",
+            variable=self._auto_fallback_var,
+            command=self._on_toggle_auto_fallback,
+            font=(FONT_FAMILY, 13),
+        ).pack(fill="x", padx=18, pady=(2, 10))
 
         # Capture Mode selector
         cap_row = ctk.CTkFrame(ai_card, fg_color="transparent")
-        cap_row.pack(fill="x", padx=18, pady=(0, 14))
+        cap_row.pack(fill="x", padx=18, pady=(0, 12))
         ctk.CTkLabel(
             cap_row, text="Chế độ chụp ảnh AI:", font=(FONT_FAMILY, 13), text_color=COLORS["text_primary"]
         ).pack(side="left")
@@ -851,10 +924,56 @@ class DashboardWindow(ctk.CTkToplevel):
             cap_row,
             values=list(cap_labels.values()),
             command=self._on_capture_mode_change,
-            width=260,
+            width=360,
         )
         self._cap_menu.set(current_cap)
         self._cap_menu.pack(side="right")
+
+        # Live Quota Monitor Box
+        quota_header = ctk.CTkFrame(ai_card, fg_color="transparent")
+        quota_header.pack(fill="x", padx=18, pady=(4, 6))
+        ctk.CTkLabel(
+            quota_header,
+            text="📊 Trạng thái & Hạn mức các Model khả dụng (RPM / RPD):",
+            font=(FONT_FAMILY, 13, "bold"),
+            text_color=COLORS["text_primary"],
+            anchor="w",
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            quota_header,
+            text="Xóa chờ (Cooldown)",
+            width=135,
+            height=28,
+            font=(FONT_FAMILY, 11),
+            fg_color=("gray80", "#334155"),
+            hover_color=("gray70", "#475569"),
+            text_color=COLORS["text_primary"],
+            command=self._reset_model_cooldowns,
+        ).pack(side="right", padx=(6, 0))
+
+        ctk.CTkButton(
+            quota_header,
+            text="Làm mới",
+            width=80,
+            height=28,
+            font=(FONT_FAMILY, 11, "bold"),
+            fg_color=COLORS["accent"],
+            hover_color=COLORS["accent_hover"],
+            command=self._refresh_model_quota_view,
+        ).pack(side="right")
+
+        self._quota_textbox = ctk.CTkTextbox(
+            ai_card,
+            height=185,
+            font=(MONO_FONT, 11),
+            fg_color=COLORS["bg_card_alt"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=8,
+        )
+        self._quota_textbox.pack(fill="x", padx=18, pady=(0, 16))
+        self._refresh_model_quota_view()
 
         # --- Card 2: System & Monitoring ---
         sys_card = ctk.CTkFrame(
@@ -958,16 +1077,133 @@ class DashboardWindow(ctk.CTkToplevel):
     def _test_api_key_async(self) -> None:
         key = self._api_key_entry.get().strip()
         self._api_status_lbl.configure(
-            text="⏳ Đang kết nối tới Gemini 2.5 Flash...", text_color=COLORS["accent"]
+            text="⏳ Đang đồng bộ & kiểm tra kết nối tới các model AI...", text_color=COLORS["accent"]
         )
 
         def _worker() -> None:
             ok, msg = self._ai_engine.test_api_key(key)
             color = COLORS["success"] if ok else COLORS["danger"]
             prefix = "✅ " if ok else "❌ "
-            self.after(0, lambda: self._api_status_lbl.configure(text=prefix + msg, text_color=color))
+
+            def _apply() -> None:
+                if not self.winfo_exists():
+                    return
+                self._api_status_lbl.configure(text=prefix + msg, text_color=color)
+                self._reload_model_dropdown()
+                self._refresh_model_quota_view()
+
+            self.after(0, _apply)
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _sync_models_async(self) -> None:
+        key = self._api_key_entry.get().strip() or self.config.get_api_key()
+        self._api_status_lbl.configure(
+            text="⏳ Đang tải danh sách model khả dụng từ Google AI API...", text_color=COLORS["accent"]
+        )
+
+        def _worker() -> None:
+            ok, msg, _ = self._model_manager.sync_models_from_api(key)
+            color = COLORS["success"] if ok else COLORS["danger"]
+            prefix = "✅ " if ok else "❌ "
+
+            def _apply() -> None:
+                if not self.winfo_exists():
+                    return
+                self._api_status_lbl.configure(text=prefix + msg, text_color=color)
+                self._reload_model_dropdown()
+                self._refresh_model_quota_view()
+
+            self.after(0, _apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _reload_model_dropdown(self) -> None:
+        models = self._model_manager.list_models()
+        self._model_label_to_key = {}
+        labels: list[str] = []
+        selected_label: str | None = None
+        current_key = str(self.config.get("gemini_model", "gemini-3.5-flash-lite")).lower()
+
+        for m in models:
+            badge = "✓ " if m.verified_in_api is True else ("" if m.verified_in_api is None else "○ ")
+            label = f"{badge}{m.label_with_quota()}"
+            self._model_label_to_key[label] = m.key
+            labels.append(label)
+            if m.key.lower() == current_key or m.api_id.lower() == current_key:
+                selected_label = label
+
+        if not labels:
+            labels = ["Gemini 2.5 Flash"]
+        self._model_menu.configure(values=labels)
+        self._model_menu.set(selected_label or labels[0])
+
+    def _on_model_mode_change(self, choice: str) -> None:
+        reverse_map = {v: k for k, v in MODEL_MODE_LABELS.items()}
+        mode = reverse_map.get(choice, MODE_AUTO_BALANCED)
+        self.config.set("model_selection_mode", mode)
+        self._settings_msg_lbl.configure(
+            text=f"✅ Đã chuyển chế độ chọn Model: {choice}",
+            text_color=COLORS["success"],
+        )
+        self._refresh_model_quota_view()
+
+    def _on_preferred_model_change(self, choice: str) -> None:
+        key = self._model_label_to_key.get(choice)
+        if key:
+            self.config.set("gemini_model", key)
+            self._settings_msg_lbl.configure(
+                text=f"✅ Đã đặt Model ưu tiên: {choice}",
+                text_color=COLORS["success"],
+            )
+            self._refresh_model_quota_view()
+
+    def _on_toggle_auto_fallback(self) -> None:
+        enabled = self._auto_fallback_var.get()
+        self.config.set("auto_model_fallback", enabled)
+        self._settings_msg_lbl.configure(
+            text=(
+                "✅ Đã bật tự động chuyển sang model khác khi hết hạn mức."
+                if enabled
+                else "⚠️ Đã tắt tự động chuyển model dự phòng (chỉ dùng 1 model)."
+            ),
+            text_color=COLORS["success"] if enabled else COLORS["warning"],
+        )
+
+    def _reset_model_cooldowns(self) -> None:
+        self._model_manager.reset_cooldowns()
+        self._refresh_model_quota_view()
+        self._settings_msg_lbl.configure(
+            text="✅ Đã xóa toàn bộ trạng thái chờ (cooldown) của các model.",
+            text_color=COLORS["success"],
+        )
+
+    def _refresh_model_quota_view(self) -> None:
+        if not hasattr(self, "_quota_textbox") or not self.winfo_exists():
+            return
+        rows = self._model_manager.get_quota_status_rows()
+        chain = [m.display_name for m in self._model_manager.get_candidate_chain(require_vision=True)[:4]]
+
+        lines = [
+            f"Thứ tự ưu tiên hiện tại: {' -> '.join(chain)}",
+            "-" * 88,
+            f"{'Model':<24} {'RPM':<8} {'RPD/ngày':<12} {'API':<6} {'Trạng thái'}",
+            "-" * 88,
+        ]
+        for r in rows:
+            rpd_lim = f"{r['rpd_limit']/1000:.1f}K" if r["rpd_limit"] >= 1000 else str(r["rpd_limit"])
+            rpm_str = f"{r['rpm_used']}/{r['rpm_limit']}"
+            rpd_str = f"{r['rpd_used']}/{rpd_lim}"
+            api_mark = "OK" if r["verified"] is True else ("--" if r["verified"] is None else "N/A")
+            icon = "✅" if r["available"] else "⏳"
+            lines.append(
+                f"{r['display_name'][:23]:<24} {rpm_str:<8} {rpd_str:<12} {api_mark:<6} {icon} {r['status']}"
+            )
+
+        self._quota_textbox.configure(state="normal")
+        self._quota_textbox.delete("1.0", "end")
+        self._quota_textbox.insert("1.0", "\n".join(lines))
+        self._quota_textbox.configure(state="disabled")
 
     def _on_capture_mode_change(self, choice: str) -> None:
         mode = "active_window" if "Cửa sổ" in choice else "full_screen"

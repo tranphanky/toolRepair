@@ -25,9 +25,13 @@ STARTUP_APP_NAME = "WinAutoFixAI"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "app_name": "WinAutoFix AI",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "gemini_api_key_encrypted": "",
-    "gemini_model": "gemini-2.5-flash",
+    "model_selection_mode": "auto_balanced",
+    "gemini_model": "gemini-3.5-flash-lite",
+    "auto_model_fallback": True,
+    "synced_model_ids": {},
+    "model_daily_usage": {},
     "auto_start": False,
     "background_monitoring": True,
     "monitor_interval_seconds": 60,

@@ -20,6 +20,7 @@ import customtkinter as ctk
 from core.ai_engine import AIEngine
 from core.config_manager import ConfigManager
 from core.logger import get_logger, setup_logging
+from core.model_manager import ModelManager
 from core.monitor import BackgroundMonitor
 from core.printer_fix import HardwareErrorMatch, PrinterDoctor
 from core.safety import SafetyLevel
@@ -45,7 +46,8 @@ class WinAutoFixApp:
 
         self._printer_doctor = PrinterDoctor()
         self._system_repair = SystemRepair()
-        self._ai_engine = AIEngine(self.config)
+        self._model_manager = ModelManager(self.config)
+        self._ai_engine = AIEngine(self.config, model_manager=self._model_manager)
 
         # Configure CustomTkinter theme & hidden lightweight root window
         ctk.set_appearance_mode(self.config.get("theme", "dark"))
@@ -119,6 +121,7 @@ class WinAutoFixApp:
                 self._dashboard = DashboardWindow(
                     master=self.root,
                     config=self.config,
+                    model_manager=self._model_manager,
                     on_quick_autofix=self.trigger_quick_autofix,
                     on_ai_capture_fix=self.trigger_ai_capture_fix,
                     on_printer_doctor=self.trigger_printer_doctor,

@@ -42,7 +42,8 @@ toolRepair/
 │   ├── safety.py            # Safety Guardrails 3 lớp (SAFE_AUTO / CONFIRM / BLOCKED)
 │   ├── printer_fix.py       # Module Printer Doctor & nhận diện lỗi phần cứng máy in
 │   ├── system_fix.py        # Module Event Viewer 15p, SFC/DISM, Mạng, Temp, CPU/RAM >90%
-│   ├── ai_engine.py         # Module AI Vision & Context dùng google-genai (Gemini 2.5 Flash)
+│   ├── ai_engine.py         # Module AI Vision & Context đa model (google-genai) có tự chuyển khi hết hạn mức
+│   ├── model_manager.py     # Danh mục Gemini/Gemma, đồng bộ API thực tế, theo dõi RPM/RPD & auto-failover
 │   └── monitor.py           # Tiến trình giám sát ngầm siêu nhẹ
 ├── ui/
 │   ├── theme.py             # Bảng màu Dark/Light & font Segoe UI chuẩn tiếng Việt
