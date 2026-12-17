@@ -53,6 +53,8 @@ pyinstaller ^
     --hidden-import "win32process" ^
     --hidden-import "win32con" ^
     --hidden-import "win32api" ^
+    --hidden-import "win32service" ^
+    --hidden-import "win32serviceutil" ^
     --hidden-import "google.genai" ^
     --collect-submodules "google.genai" ^
     main.py

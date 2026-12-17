@@ -218,16 +218,24 @@ class DashboardWindow(ctk.CTkToplevel):
         self._pages["logs"] = self._build_logs_page(content)
         self._pages["settings"] = self._build_settings_page(content)
 
-        for page in self._pages.values():
-            page.grid(row=0, column=0, sticky="nsew")
+        self._active_tab: str | None = None
 
     def _select_tab(self, key: str) -> None:
+        if key not in self._pages:
+            return
         for k, btn in self._nav_buttons.items():
             if k == key:
                 btn.configure(fg_color=COLORS["accent"], text_color="#FFFFFF")
             else:
                 btn.configure(fg_color="transparent", text_color=COLORS["text_primary"])
-        self._pages[key].tkraise()
+
+        for k, page in self._pages.items():
+            if k == key:
+                page.grid(row=0, column=0, sticky="nsew")
+            else:
+                page.grid_remove()
+
+        self._active_tab = key
         if key == "logs":
             self._refresh_logs_view()
 
@@ -734,7 +742,9 @@ class DashboardWindow(ctk.CTkToplevel):
     # ------------------------------------------------------------------
 
     def _build_settings_page(self, parent: Any) -> ctk.CTkFrame:
-        page = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        wrapper = ctk.CTkFrame(parent, fg_color="transparent")
+        page = ctk.CTkScrollableFrame(wrapper, fg_color="transparent")
+        page.pack(fill="both", expand=True)
 
         ctk.CTkLabel(
             page,
@@ -769,15 +779,16 @@ class DashboardWindow(ctk.CTkToplevel):
         key_row = ctk.CTkFrame(ai_card, fg_color="transparent")
         key_row.pack(fill="x", padx=18, pady=(0, 8))
 
-        self._api_key_var = ctk.StringVar(value=self.config.get_api_key())
+        existing_key = self.config.get_api_key()
         self._api_key_entry = ctk.CTkEntry(
             key_row,
-            textvariable=self._api_key_var,
             placeholder_text="Dán Gemini API Key (bắt đầu bằng AIza...) tại đây",
             show="•",
             height=38,
             font=(MONO_FONT, 13),
         )
+        if existing_key:
+            self._api_key_entry.insert(0, existing_key)
         self._api_key_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
 
         self._key_visible = False
@@ -920,7 +931,7 @@ class DashboardWindow(ctk.CTkToplevel):
         )
         self._settings_msg_lbl.pack(fill="x", pady=(0, 8))
 
-        return page
+        return wrapper
 
     # ------------------------------------------------------------------
     # Settings Callbacks & Live Metrics Refresh
@@ -932,7 +943,7 @@ class DashboardWindow(ctk.CTkToplevel):
         self._toggle_key_btn.configure(text="Ẩn" if self._key_visible else "Hiện")
 
     def _save_api_key(self) -> None:
-        ok = self.config.set_api_key(self._api_key_var.get())
+        ok = self.config.set_api_key(self._api_key_entry.get())
         if ok:
             self._api_status_lbl.configure(
                 text="✅ Đã lưu và mã hóa Gemini API Key an toàn trên máy!",
@@ -945,7 +956,7 @@ class DashboardWindow(ctk.CTkToplevel):
             )
 
     def _test_api_key_async(self) -> None:
-        key = self._api_key_var.get().strip()
+        key = self._api_key_entry.get().strip()
         self._api_status_lbl.configure(
             text="⏳ Đang kết nối tới Gemini 2.5 Flash...", text_color=COLORS["accent"]
         )

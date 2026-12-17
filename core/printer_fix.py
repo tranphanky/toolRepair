@@ -204,6 +204,21 @@ class PrinterDoctor:
         """Return Windows Print Spooler status: Running, Stopped, Paused, or Unknown."""
         if sys.platform != "win32":
             return "Unknown (Non-Windows)"
+        try:
+            import win32service  # type: ignore[import-not-found]
+            import win32serviceutil  # type: ignore[import-not-found]
+
+            state = win32serviceutil.QueryServiceStatus("Spooler")[1]
+            state_map = {
+                win32service.SERVICE_RUNNING: "Running",
+                win32service.SERVICE_STOPPED: "Stopped",
+                win32service.SERVICE_PAUSED: "Paused",
+                win32service.SERVICE_START_PENDING: "StartPending",
+                win32service.SERVICE_STOP_PENDING: "StopPending",
+            }
+            return state_map.get(state, "Unknown")
+        except Exception:
+            pass
         res = run_hidden_powershell("(Get-Service -Name Spooler -ErrorAction SilentlyContinue).Status.ToString()")
         if res.success and res.stdout:
             return res.stdout.strip()
