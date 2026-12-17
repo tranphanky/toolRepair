@@ -254,5 +254,128 @@ class TestModelManager(unittest.TestCase):
         self.assertEqual(classify_api_error(Exception("503 Service Unavailable")), "overloaded")
 
 
+class TestOfficeDoctorAndEnterprise(unittest.TestCase):
+    def test_office_xlsx_illegal_xml_and_broken_calcchain_repair(self) -> None:
+        import zipfile
+        from core.office_apps_fix import OfficeDoctor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_xlsx = Path(tmp) / "bao_cao_loi.xlsx"
+            with zipfile.ZipFile(bad_xlsx, "w") as zf:
+                zf.writestr(
+                    "[Content_Types].xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                    '<Override PartName="/xl/calcChain.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml"/>'
+                    "</Types>",
+                )
+                zf.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook><sheets/></workbook>')
+                # Illegal control character \x0b inside sheet XML + malformed calcChain.xml
+                zf.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet><v>Doanh thu\x0b Q4</v></worksheet>')
+                zf.writestr("xl/calcChain.xml", "<calcChain><broken")
+
+            doctor = OfficeDoctor()
+            insp = doctor.inspect_office_file(bad_xlsx)
+            self.assertFalse(insp.is_healthy)
+            self.assertGreaterEqual(len(insp.issues), 2)
+
+            rep = doctor.repair_office_file(bad_xlsx)
+            self.assertTrue(rep.is_healthy)
+            self.assertTrue(Path(rep.backup_path).exists())
+            self.assertTrue(Path(rep.repaired_path).exists())
+
+            # Repaired file must now pass inspection cleanly with calcChain removed & XML sanitized
+            re_check = doctor.inspect_office_file(rep.repaired_path)
+            self.assertTrue(re_check.is_healthy, f"Expected healthy repaired xlsx, issues: {re_check.issues}")
+            with zipfile.ZipFile(rep.repaired_path, "r") as zf:
+                self.assertNotIn("xl/calcChain.xml", zf.namelist())
+                self.assertIn("Doanh thu Q4", zf.read("xl/worksheets/sheet1.xml").decode("utf-8"))
+
+    def test_deep_diagnostics_event_classifier_and_health_score(self) -> None:
+        from core.deep_diagnostics import calculate_health_score, classify_event_findings
+
+        sample_events = [
+            {
+                "Time": "17/12/2026 07:00:00",
+                "LogName": "Application",
+                "ProviderName": "Application Error",
+                "Id": 1000,
+                "Message": "Faulting application name: EXCEL.EXE, version: 16.0.1, Faulting module name: VBE7.DLL",
+            },
+            {
+                "Time": "17/12/2026 06:55:00",
+                "LogName": "System",
+                "ProviderName": "Microsoft-Windows-Kernel-Power",
+                "Id": 41,
+                "Message": "The system has rebooted without cleanly shutting down first.",
+            },
+            {
+                "Time": "17/12/2026 06:50:00",
+                "LogName": "Application",
+                "ProviderName": "SideBySide",
+                "Id": 33,
+                "Message": "Activation context generation failed for VCRUNTIME140.dll",
+            },
+        ]
+        findings = classify_event_findings(sample_events)
+        ids = {f.id for f in findings}
+        self.assertIn("ev_bsod", ids)
+        self.assertIn("ev_crash_excel.exe", ids)
+        self.assertIn("ev_sidebyside_dll", ids)
+
+        score, grade = calculate_health_score(findings)
+        self.assertLess(score, 65)
+        self.assertIn(grade, ("Cảnh báo", "Nghiêm trọng"))
+
+    def test_safety_enterprise_safe_commands(self) -> None:
+        for cmd in (
+            "w32tm /resync /force",
+            "pnputil /scan-devices",
+            "msiexec /regserver",
+            "Restart-Service ClickToRunSvc",
+            r"Unblock-File -LiteralPath 'C:\Users\Admin\Downloads\baocao.xlsx'",
+        ):
+            verdict = SafetyGuard.evaluate(cmd)
+            self.assertEqual(verdict.level, SafetyLevel.SAFE_AUTO, f"Expected SAFE_AUTO for {cmd}")
+
+    def test_enterprise_html_report_export(self) -> None:
+        from core.deep_diagnostics import DeepScanReport, DiagnosticFinding
+        from core.enterprise_fix import EnterpriseRepair
+
+        rep = DeepScanReport(
+            hostname="CORP-PC-01",
+            os_version="Windows 11 Pro",
+            scan_duration_sec=2.1,
+            health_score=76,
+            health_grade="Cần chú ý",
+            cpu_percent=18.0,
+            ram_percent=52.0,
+            ram_used_gb=8.3,
+            ram_total_gb=16.0,
+            network_online=False,
+            spooler_status="Running",
+            findings=[
+                DiagnosticFinding(
+                    id="net_dead_proxy",
+                    category="network",
+                    severity="critical",
+                    title="Proxy chết 127.0.0.1:7890",
+                    detail="ProxyEnable=1 nhưng cổng không phản hồi.",
+                    auto_fixable=True,
+                    fix_action_id="fix_proxy",
+                )
+            ],
+            actions_taken=["Đã tắt Proxy hệ thống bị kẹt."],
+        )
+        html_path = EnterpriseRepair().export_html_report(rep)
+        try:
+            self.assertTrue(html_path.exists())
+            content = html_path.read_text(encoding="utf-8")
+            self.assertIn("CORP-PC-01", content)
+            self.assertIn("Proxy chết", content)
+        finally:
+            html_path.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     unittest.main()

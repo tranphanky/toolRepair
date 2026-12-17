@@ -1,10 +1,11 @@
-"""Modern CustomTkinter popups: ProgressDialog, TwoStepConfirmDialog, and DiagnosisPopup."""
+"""Modern CustomTkinter popups: AIScanRequestDialog, ProgressDialog, TwoStepConfirmDialog, and DiagnosisPopup."""
 
 from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any
+from tkinter import filedialog
+from typing import Any, Callable
 
 import customtkinter as ctk
 
@@ -32,7 +33,220 @@ def _center_window(window: ctk.CTkToplevel, width: int, height: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 1. Live Progress Dialog (for 1-Click Auto-Fix, Printer Doctor, AI Scan, SFC)
+# 1. Pre-Scan AI Request Dialog (User Prompt + Optional Screenshot + File)
+# ---------------------------------------------------------------------------
+
+QUICK_ISSUE_CHIPS: list[tuple[str, str]] = [
+    ("Excel/Word không mở được", "Tệp Excel/Word bị lỗi không mở được, treo hoặc báo file corrupt."),
+    ("Máy in kẹt / Không in được", "Máy in không nhận lệnh in, bị Offline hoặc kẹt hàng đợi Spooler."),
+    ("Mất mạng / Chấm than vàng", "Máy mất kết nối Internet, lỗi DNS hoặc không vào được web/mạng nội bộ."),
+    ("Máy chậm / Treo ứng dụng", "Windows chạy rất chậm, CPU/RAM cao hoặc phần mềm hay bị treo Not Responding."),
+    ("Thiếu DLL / Không cài được app", "Phần mềm báo lỗi văng ứng dụng, thiếu MSVCP/VCRUNTIME DLL hoặc lỗi cài đặt."),
+    ("Âm thanh / Driver lỗi", "Máy mất âm thanh hoặc có thiết bị phần cứng báo lỗi chấm than vàng trong Device Manager."),
+]
+
+
+class AIScanRequestDialog(ctk.CTkToplevel):
+    """Pre-scan prompt modal letting users describe hidden errors, attach broken files, and pick scan scope."""
+
+    def __init__(
+        self,
+        master: Any,
+        on_submit: Callable[[str, bool, bool, str | None], None],
+        initial_prompt: str = "",
+    ) -> None:
+        super().__init__(master)
+        self._on_submit = on_submit
+        self._attached_file: str | None = None
+
+        self.title("WinAutoFix AI — Mô tả lỗi & Tùy chọn quét AI")
+        self.configure(fg_color=COLORS["bg_app"])
+        self.resizable(False, False)
+        self.attributes("-topmost", True)
+        _apply_window_icon(self)
+        _center_window(self, 680, 520)
+
+        card = ctk.CTkFrame(self, fg_color=COLORS["bg_card"], corner_radius=14)
+        card.pack(fill="both", expand=True, padx=16, pady=16)
+
+        ctk.CTkLabel(
+            card,
+            text="🤖 AI Chẩn đoán & Tự động Sửa lỗi Doanh nghiệp",
+            font=(FONT_FAMILY, 17, "bold"),
+            text_color=COLORS["accent"],
+            anchor="w",
+        ).pack(fill="x", padx=20, pady=(16, 4))
+
+        ctk.CTkLabel(
+            card,
+            text="Nhập mô tả lỗi bạn đang gặp (kể cả lỗi không hiển thị trên màn hình) hoặc để trống để AI tự quét toàn bộ hệ thống & chụp màn hình:",
+            font=(FONT_FAMILY, 12),
+            text_color=COLORS["text_secondary"],
+            anchor="w",
+            wraplength=610,
+            justify="left",
+        ).pack(fill="x", padx=20, pady=(0, 10))
+
+        # Quick Chips (2 rows x 3 cols)
+        chips_frame = ctk.CTkFrame(card, fg_color="transparent")
+        chips_frame.pack(fill="x", padx=20, pady=(0, 8))
+        for c in range(3):
+            chips_frame.grid_columnconfigure(c, weight=1)
+
+        for idx, (label, template) in enumerate(QUICK_ISSUE_CHIPS):
+            r, c = divmod(idx, 3)
+            ctk.CTkButton(
+                chips_frame,
+                text=label,
+                height=28,
+                corner_radius=8,
+                font=(FONT_FAMILY, 11),
+                fg_color=COLORS["bg_card_alt"],
+                hover_color=COLORS["border"],
+                border_width=1,
+                border_color=COLORS["border"],
+                text_color=COLORS["text_primary"],
+                command=lambda t=template: self._insert_chip(t),
+            ).grid(row=r, column=c, sticky="ew", padx=3, pady=3)
+
+        # Prompt Textbox
+        self._prompt_box = ctk.CTkTextbox(
+            card,
+            height=115,
+            font=(FONT_FAMILY, 13),
+            fg_color=COLORS["bg_card_alt"],
+            border_width=1,
+            border_color=COLORS["border"],
+            corner_radius=10,
+        )
+        self._prompt_box.pack(fill="x", padx=20, pady=(4, 10))
+        if initial_prompt:
+            self._prompt_box.insert("1.0", initial_prompt)
+
+        # Optional File Attachment Row (Excel/Word/Log)
+        file_row = ctk.CTkFrame(card, fg_color=COLORS["bg_card_alt"], corner_radius=8)
+        file_row.pack(fill="x", padx=20, pady=(0, 12))
+
+        ctk.CTkButton(
+            file_row,
+            text="📎 Đính kèm tệp lỗi (Excel/Word/Log)",
+            width=235,
+            height=32,
+            font=(FONT_FAMILY, 12, "bold"),
+            fg_color=COLORS["teal"],
+            hover_color=COLORS["teal_hover"],
+            command=self._pick_file,
+        ).pack(side="left", padx=8, pady=7)
+
+        self._file_lbl = ctk.CTkLabel(
+            file_row,
+            text="Chưa đính kèm tệp (tùy chọn)",
+            font=(FONT_FAMILY, 12),
+            text_color=COLORS["text_secondary"],
+            anchor="w",
+        )
+        self._file_lbl.pack(side="left", fill="x", expand=True, padx=6)
+
+        self._clear_file_btn = ctk.CTkButton(
+            file_row,
+            text="✕",
+            width=30,
+            height=28,
+            fg_color="transparent",
+            hover_color=COLORS["border"],
+            text_color=COLORS["text_secondary"],
+            command=self._clear_file,
+        )
+        self._clear_file_btn.pack(side="right", padx=6)
+
+        # Scan Scope Checkboxes
+        self._chk_screen_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            card,
+            text="Chụp ảnh màn hình / cửa sổ đang mở (Bỏ chọn nếu lỗi không hiện trên màn hình để chạy nhanh hơn)",
+            variable=self._chk_screen_var,
+            font=(FONT_FAMILY, 12),
+            text_color=COLORS["text_primary"],
+        ).pack(fill="x", padx=20, pady=(0, 6))
+
+        self._chk_deep_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            card,
+            text="Quét sâu hệ thống song song (~2–3s: Event Viewer 24h, Driver lỗi, Proxy/Mạng, Office, Ổ đĩa, Máy in)",
+            variable=self._chk_deep_var,
+            font=(FONT_FAMILY, 12),
+            text_color=COLORS["text_primary"],
+        ).pack(fill="x", padx=20, pady=(0, 16))
+
+        # Action Buttons
+        btn_row = ctk.CTkFrame(card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=20, pady=(0, 16))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Hủy bỏ",
+            width=120,
+            height=40,
+            font=(FONT_FAMILY, 13),
+            fg_color=("gray78", "#334155"),
+            hover_color=("gray68", "#475569"),
+            text_color=COLORS["text_primary"],
+            command=self.destroy,
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            btn_row,
+            text="🚀 Bắt đầu AI Chẩn đoán & Sửa lỗi",
+            width=270,
+            height=40,
+            font=(FONT_FAMILY, 13, "bold"),
+            fg_color=COLORS["purple"],
+            hover_color=COLORS["purple_hover"],
+            text_color="#FFFFFF",
+            command=self._handle_submit,
+        ).pack(side="right")
+
+        self.lift()
+        self.focus_force()
+        self._prompt_box.focus_set()
+
+    def _insert_chip(self, text: str) -> None:
+        current = self._prompt_box.get("1.0", "end").strip()
+        if current:
+            self._prompt_box.insert("end", "\n" + text)
+        else:
+            self._prompt_box.insert("1.0", text)
+
+    def _pick_file(self) -> None:
+        self.attributes("-topmost", False)
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="Chọn tệp bị lỗi (Excel, Word, PowerPoint, Log...)",
+            filetypes=[
+                ("Tệp Office & Nhật ký", "*.xlsx *.xlsm *.xls *.docx *.docm *.doc *.pptx *.log *.txt *.csv *.xml *.json"),
+                ("Tất cả tệp tin", "*.*"),
+            ],
+        )
+        self.attributes("-topmost", True)
+        if path:
+            self._attached_file = path
+            self._file_lbl.configure(text=Path(path).name, text_color=COLORS["accent"])
+
+    def _clear_file(self) -> None:
+        self._attached_file = None
+        self._file_lbl.configure(text="Chưa đính kèm tệp (tùy chọn)", text_color=COLORS["text_secondary"])
+
+    def _handle_submit(self) -> None:
+        prompt = self._prompt_box.get("1.0", "end").strip()
+        inc_screen = self._chk_screen_var.get()
+        inc_deep = self._chk_deep_var.get()
+        attached = self._attached_file
+        self.destroy()
+        self._on_submit(prompt, inc_screen, inc_deep, attached)
+
+
+# ---------------------------------------------------------------------------
+# 2. Live Progress Dialog
 # ---------------------------------------------------------------------------
 
 class ProgressDialog(ctk.CTkToplevel):
@@ -45,9 +259,8 @@ class ProgressDialog(ctk.CTkToplevel):
         self.resizable(False, False)
         self.attributes("-topmost", True)
         _apply_window_icon(self)
-        _center_window(self, 520, 210)
+        _center_window(self, 540, 210)
 
-        # Prevent closing accidentally mid-execution (user can still hide if needed)
         self.protocol("WM_DELETE_WINDOW", lambda: None)
 
         container = ctk.CTkFrame(self, fg_color=COLORS["bg_card"], corner_radius=14)
@@ -68,7 +281,7 @@ class ProgressDialog(ctk.CTkToplevel):
             font=(FONT_FAMILY, 13),
             text_color=COLORS["text_secondary"],
             anchor="w",
-            wraplength=450,
+            wraplength=470,
             justify="left",
         )
         self._status_lbl.pack(fill="x", padx=20, pady=(0, 14))
@@ -116,7 +329,7 @@ class ProgressDialog(ctk.CTkToplevel):
 
 
 # ---------------------------------------------------------------------------
-# 2. Two-Step Safety Confirmation Dialog
+# 3. Two-Step Safety Confirmation Dialog
 # ---------------------------------------------------------------------------
 
 class TwoStepConfirmDialog(ctk.CTkToplevel):
@@ -188,7 +401,6 @@ class TwoStepConfirmDialog(ctk.CTkToplevel):
         cmd_box.insert("1.0", command)
         cmd_box.configure(state="disabled")
 
-        # Step 1: Mandatory checkbox acknowledgement
         self._step1_var = ctk.BooleanVar(value=False)
         self._step1_check = ctk.CTkCheckBox(
             card,
@@ -200,7 +412,6 @@ class TwoStepConfirmDialog(ctk.CTkToplevel):
         )
         self._step1_check.pack(fill="x", padx=20, pady=(0, 18))
 
-        # Step 2: Action buttons
         btn_row = ctk.CTkFrame(card, fg_color="transparent")
         btn_row.pack(fill="x", padx=20, pady=(0, 16))
 
@@ -251,7 +462,7 @@ class TwoStepConfirmDialog(ctk.CTkToplevel):
 
 
 # ---------------------------------------------------------------------------
-# 3. Rich Diagnosis & Remediation Result Popup
+# 4. Rich Diagnosis & Remediation Result Popup
 # ---------------------------------------------------------------------------
 
 class DiagnosisPopup(ctk.CTkToplevel):
@@ -271,12 +482,11 @@ class DiagnosisPopup(ctk.CTkToplevel):
         super().__init__(master)
         self.title(f"WinAutoFix AI — {title}")
         self.configure(fg_color=COLORS["bg_app"])
-        self.minsize(580, 440)
+        self.minsize(600, 460)
         self.attributes("-topmost", True)
         _apply_window_icon(self)
-        _center_window(self, 680, 560)
+        _center_window(self, 700, 580)
 
-        # Header section
         header_card = ctk.CTkFrame(self, fg_color=COLORS["bg_card"], corner_radius=12)
         header_card.pack(fill="x", padx=16, pady=(16, 10))
 
@@ -300,16 +510,14 @@ class DiagnosisPopup(ctk.CTkToplevel):
             font=(FONT_FAMILY, 17, "bold"),
             text_color=COLORS["text_primary"],
             anchor="w",
-            wraplength=620,
+            wraplength=640,
             justify="left",
         )
         title_lbl.pack(fill="x", padx=16, pady=(0, 14))
 
-        # Scrollable content body
         scroll = ctk.CTkScrollableFrame(self, fg_color=COLORS["bg_card"], corner_radius=12)
         scroll.pack(fill="both", expand=True, padx=16, pady=(0, 10))
 
-        # Optional screenshot preview
         if screenshot_image is not None:
             try:
                 from PIL import Image
@@ -318,23 +526,19 @@ class DiagnosisPopup(ctk.CTkToplevel):
                 thumb.thumbnail((560, 200), Image.Resampling.LANCZOS)
                 ctk_img = ctk.CTkImage(light_image=thumb, dark_image=thumb, size=(thumb.width, thumb.height))
                 img_lbl = ctk.CTkLabel(scroll, image=ctk_img, text="")
-                img_lbl.image = ctk_img  # keep reference
+                img_lbl.image = ctk_img
                 img_lbl.pack(pady=(8, 12))
             except Exception:
                 pass
 
-        # Root cause
         self._add_section(scroll, "🔍 Nguyên nhân / Phân tích", [root_cause], COLORS["text_primary"])
 
-        # Warnings (if any)
         if warnings:
             self._add_section(scroll, "⚠️ Cảnh báo cần lưu ý", warnings, COLORS["warning"])
 
-        # Actions executed
         if actions:
             self._add_section(scroll, "✅ Hành động đã tự động thực hiện", actions, COLORS["success"])
 
-        # Manual physical steps (highlighted clearly for non-technical users)
         if manual_steps:
             step_box = ctk.CTkFrame(
                 scroll,
@@ -358,12 +562,11 @@ class DiagnosisPopup(ctk.CTkToplevel):
                     font=(FONT_FAMILY, 13),
                     text_color=COLORS["text_primary"],
                     anchor="w",
-                    wraplength=580,
+                    wraplength=600,
                     justify="left",
                 ).pack(fill="x", padx=14, pady=(0, 6))
             ctk.CTkLabel(step_box, text="", height=4).pack()
 
-        # Footer close button
         footer = ctk.CTkFrame(self, fg_color="transparent")
         footer.pack(fill="x", padx=16, pady=(0, 14))
 
@@ -381,7 +584,6 @@ class DiagnosisPopup(ctk.CTkToplevel):
 
         self.lift()
         self.focus_force()
-        # Allow user to interact normally after raising above error window
         self.after(800, lambda: self.attributes("-topmost", False) if self.winfo_exists() else None)
 
     @staticmethod
@@ -401,6 +603,6 @@ class DiagnosisPopup(ctk.CTkToplevel):
                 font=(FONT_FAMILY, 13),
                 text_color=COLORS["text_primary"],
                 anchor="w",
-                wraplength=590,
+                wraplength=610,
                 justify="left",
             ).pack(fill="x", padx=16, pady=(0, 5))

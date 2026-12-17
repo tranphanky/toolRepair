@@ -1,9 +1,9 @@
-"""WinAutoFix AI — Entry point & main application controller.
+"""WinAutoFix AI Enterprise — Entry point & main application controller.
 
 Runs a hidden CustomTkinter event loop on the main thread (guaranteeing 100%
 thread-safe UI dialogs on Windows) while pystray and the lightweight background
 monitor run on daemon threads. Dashboard widgets are created lazily on first
-open to keep idle background memory usage under 50MB.
+open so background idle footprint stays ultra-light.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import customtkinter as ctk
 
 from core.ai_engine import AIEngine
 from core.config_manager import ConfigManager
+from core.enterprise_fix import EnterpriseRepair
 from core.logger import get_logger, setup_logging
 from core.model_manager import ModelManager
 from core.monitor import BackgroundMonitor
@@ -28,11 +29,16 @@ from core.system_fix import SystemRepair
 from core.system_utils import SingleInstanceLock, elevate_as_admin, enable_dpi_awareness, is_admin
 from tray_manager import TrayManager
 from ui.dashboard import DashboardWindow
-from ui.dialogs import DiagnosisPopup, ProgressDialog, TwoStepConfirmDialog
+from ui.dialogs import (
+    AIScanRequestDialog,
+    DiagnosisPopup,
+    ProgressDialog,
+    TwoStepConfirmDialog,
+)
 
 
 class WinAutoFixApp:
-    """Main application orchestrating System Tray, Dashboard, AI Engine, and Repair modules."""
+    """Main application orchestrating System Tray, Enterprise Dashboard, AI Engine, and Repair modules."""
 
     def __init__(self, start_minimized: bool = True) -> None:
         setup_logging()
@@ -46,21 +52,22 @@ class WinAutoFixApp:
 
         self._printer_doctor = PrinterDoctor()
         self._system_repair = SystemRepair()
+        self._enterprise_repair = EnterpriseRepair()
         self._model_manager = ModelManager(self.config)
         self._ai_engine = AIEngine(self.config, model_manager=self._model_manager)
 
-        # Configure CustomTkinter theme & hidden lightweight root window
         ctk.set_appearance_mode(self.config.get("theme", "dark"))
         ctk.set_default_color_theme("blue")
 
         self.root = ctk.CTk()
-        self.root.title("WinAutoFix AI")
+        self.root.title("WinAutoFix AI Enterprise")
         self.root.withdraw()
 
         # System Tray
         self.tray = TrayManager(
             on_quick_autofix=self.trigger_quick_autofix,
             on_ai_capture_fix=self.trigger_ai_capture_fix,
+            on_office_fix=lambda: self.trigger_open_dashboard(tab="office"),
             on_printer_doctor=self.trigger_printer_doctor,
             on_system_network_fix=self.trigger_system_network_fix,
             on_open_dashboard=self.trigger_open_dashboard,
@@ -133,20 +140,20 @@ class WinAutoFixApp:
         self.post_ui(_open)
 
     def trigger_quick_autofix(self) -> None:
-        """1-Click Quick Scan & Auto-Fix (Spooler, Network, Event Viewer, Temp, Processes)."""
+        """Ultra-Fast Parallel Enterprise Scan & Surgical Auto-Fix."""
         if not self._busy_lock.acquire(blocking=False):
             self.tray.notify("WinAutoFix AI", "Đang có tác vụ sửa lỗi đang chạy, vui lòng đợi xong.")
             return
 
-        self.tray.set_status("working", "WinAutoFix AI — Đang Quét & Sửa lỗi nhanh...")
+        self.tray.set_status("working", "WinAutoFix AI — Đang Quét sâu & Sửa lỗi nhanh...")
         progress_holder: dict[str, ProgressDialog | None] = {"dlg": None}
         ready = threading.Event()
 
         def _open_progress() -> None:
             progress_holder["dlg"] = ProgressDialog(
                 self.root,
-                "⚡ Quét & Sửa lỗi nhanh (1-Click Auto-Fix)",
-                "Đang khởi chạy quy trình kiểm tra toàn diện...",
+                "⚡ Quét sâu & Sửa lỗi nhanh (Enterprise 1-Click)",
+                "Đang chạy song song 10 bộ kiểm tra hệ thống...",
             )
             ready.set()
 
@@ -171,14 +178,14 @@ class WinAutoFixApp:
 
                 self.tray.set_status(
                     "ok" if report.success else "error",
-                    "WinAutoFix AI — Đang bảo vệ Windows",
+                    "WinAutoFix AI Enterprise — Đang bảo vệ Windows",
                 )
-                self.tray.notify("WinAutoFix AI — Hoàn tất Quét nhanh", report.summary)
+                self.tray.notify("WinAutoFix AI — Hoàn tất Quét sâu", report.summary)
 
                 self.post_ui(
                     lambda: DiagnosisPopup(
                         self.root,
-                        title="Kết quả Quét & Sửa lỗi nhanh (1-Click Auto-Fix)",
+                        title="Kết quả Quét sâu & Sửa lỗi nhanh (1-Click Auto-Fix)",
                         category=category,
                         root_cause=report.summary,
                         actions=report.actions_taken,
@@ -193,55 +200,102 @@ class WinAutoFixApp:
 
         threading.Thread(target=_worker, name="QuickAutoFix-Worker", daemon=True).start()
 
-    def trigger_ai_capture_fix(self) -> None:
-        """Capture active error window -> Gemini 2.5 Flash Vision -> Safe Auto-Fix / Guidance."""
+    def trigger_ai_capture_fix(
+        self,
+        initial_prompt: str = "",
+        skip_dialog: bool = False,
+        include_screenshot: bool = True,
+        include_deep_scan: bool = True,
+        attached_file: str | None = None,
+    ) -> None:
+        """Open Pre-Scan Prompt Dialog (or run directly) -> Multi-Model AI Diagnosis -> Safe Auto-Fix."""
+        if skip_dialog:
+            self._execute_ai_diagnosis(
+                user_prompt=initial_prompt,
+                include_screenshot=include_screenshot,
+                include_deep_scan=include_deep_scan,
+                attached_file=attached_file,
+            )
+            return
+
+        def _show_prompt_dialog() -> None:
+            AIScanRequestDialog(
+                self.root,
+                initial_prompt=initial_prompt,
+                on_submit=lambda p, inc_s, inc_d, fpath: self._execute_ai_diagnosis(
+                    user_prompt=p,
+                    include_screenshot=inc_s,
+                    include_deep_scan=inc_d,
+                    attached_file=fpath,
+                ),
+            )
+
+        self.post_ui(_show_prompt_dialog)
+
+    def _execute_ai_diagnosis(
+        self,
+        user_prompt: str,
+        include_screenshot: bool,
+        include_deep_scan: bool,
+        attached_file: str | None,
+    ) -> None:
         if not self._busy_lock.acquire(blocking=False):
             self.tray.notify("WinAutoFix AI", "Đang có tác vụ AI/sửa lỗi khác đang chạy.")
             return
 
-        self.tray.set_status("working", "WinAutoFix AI — AI đang chụp & phân tích lỗi...")
+        self.tray.set_status("working", "WinAutoFix AI — AI đang phân tích & chẩn đoán lỗi...")
 
-        # Hide Dashboard briefly if it's currently open so we capture the user's error window cleanly!
-        def _hide_own_dashboard() -> None:
-            if self._dashboard is not None and self._dashboard.winfo_exists():
-                if str(self._dashboard.state()) != "withdrawn":
-                    self._dashboard.withdraw()
+        # Hide Dashboard briefly ONLY if user chose to capture the screen
+        if include_screenshot:
+            def _hide_own_dashboard() -> None:
+                if self._dashboard is not None and self._dashboard.winfo_exists():
+                    if str(self._dashboard.state()) != "withdrawn":
+                        self._dashboard.withdraw()
 
-        self.post_ui(_hide_own_dashboard)
+            self.post_ui(_hide_own_dashboard)
 
         def _worker() -> None:
             progress_holder: dict[str, ProgressDialog | None] = {"dlg": None}
             try:
-                # Short delay so tray menu / dashboard disappears completely before screenshot
-                time.sleep(0.45)
+                if include_screenshot:
+                    time.sleep(0.35)
 
-                # Capture screen first BEFORE popping up progress window so screenshot stays clean
                 dlg_ready = threading.Event()
 
-                def _on_progress(pct: int, msg: str) -> None:
-                    if pct >= 25 and progress_holder["dlg"] is None:
-                        def _spawn() -> None:
-                            progress_holder["dlg"] = ProgressDialog(
-                                self.root,
-                                "🤖 AI Chụp & Chẩn đoán lỗi màn hình",
-                                msg,
-                            )
-                            dlg_ready.set()
+                def _spawn_progress(initial_msg: str) -> None:
+                    def _spawn() -> None:
+                        progress_holder["dlg"] = ProgressDialog(
+                            self.root,
+                            "🤖 AI Chẩn đoán & Sửa lỗi Doanh nghiệp",
+                            initial_msg,
+                        )
+                        dlg_ready.set()
 
-                        self.post_ui(_spawn)
-                        dlg_ready.wait(timeout=2.0)
+                    self.post_ui(_spawn)
+                    dlg_ready.wait(timeout=2.0)
+
+                def _on_progress(pct: int, msg: str) -> None:
+                    threshold = 18 if include_screenshot else 1
+                    if pct >= threshold and progress_holder["dlg"] is None:
+                        _spawn_progress(msg)
                     if progress_holder["dlg"]:
                         progress_holder["dlg"].update_progress(pct, msg)
+
+                if not include_screenshot:
+                    _spawn_progress("Đang khởi chạy AI phân tích theo yêu cầu của bạn...")
 
                 result = self._ai_engine.analyze_screen_and_fix(
                     confirm_callback=self._request_two_step_confirmation,
                     progress_cb=_on_progress,
+                    user_prompt=user_prompt,
+                    include_screenshot=include_screenshot,
+                    include_deep_scan=include_deep_scan,
+                    attached_file=attached_file,
                 )
 
                 if progress_holder["dlg"]:
                     progress_holder["dlg"].close_safe()
 
-                # Format action summaries & warnings for beginner-friendly Popup
                 actions_display: list[str] = list(result.extra_notes)
                 warnings_display: list[str] = []
 
@@ -261,7 +315,7 @@ class WinAutoFixApp:
                             f"⏭️ Chưa chạy (người dùng hủy): `{rec.command}`"
                         )
 
-                self.tray.set_status("ok", "WinAutoFix AI — Đang bảo vệ Windows")
+                self.tray.set_status("ok", "WinAutoFix AI Enterprise — Đang bảo vệ Windows")
                 self.tray.notify("WinAutoFix AI — Đã phân tích xong", result.error_name)
 
                 self.post_ui(
@@ -330,7 +384,10 @@ class WinAutoFixApp:
                         "Vui lòng làm theo các bước thao tác vật lý bên dưới."
                     )
 
-                self.tray.set_status("ok" if report.success else "error", "WinAutoFix AI — Đang bảo vệ Windows")
+                self.tray.set_status(
+                    "ok" if report.success else "error",
+                    "WinAutoFix AI Enterprise — Đang bảo vệ Windows",
+                )
                 self.tray.notify("Printer Doctor", report.summary)
 
                 self.post_ui(
@@ -352,20 +409,20 @@ class WinAutoFixApp:
         threading.Thread(target=_worker, name="PrinterDoctor-Worker", daemon=True).start()
 
     def trigger_system_network_fix(self) -> None:
-        """1-Click System & Network Repair (DNS/Winsock/IP reset, Temp cleanup, Event Viewer check)."""
+        """1-Click System, Proxy, Network & Enterprise Services Repair."""
         if not self._busy_lock.acquire(blocking=False):
             self.tray.notify("WinAutoFix AI", "Đang có tác vụ sửa lỗi đang chạy.")
             return
 
-        self.tray.set_status("working", "WinAutoFix AI — Đang sửa lỗi Hệ thống & Mạng...")
+        self.tray.set_status("working", "WinAutoFix AI — Đang sửa lỗi Hệ thống, Mạng & Proxy...")
         progress_holder: dict[str, ProgressDialog | None] = {"dlg": None}
         ready = threading.Event()
 
         def _open() -> None:
             progress_holder["dlg"] = ProgressDialog(
                 self.root,
-                "🛠️ Sửa lỗi Hệ thống & Mạng (Windows/Network)",
-                "Đang bắt đầu tối ưu mạng, dọn rác và kiểm tra hệ thống...",
+                "🛠️ Sửa lỗi Hệ thống, Mạng & Proxy",
+                "Đang kiểm tra Proxy, làm mới DNS/Winsock và tối ưu hệ thống...",
             )
             ready.set()
 
@@ -379,48 +436,41 @@ class WinAutoFixApp:
                 warnings: list[str] = []
 
                 if dlg:
-                    dlg.update_progress(20, "Đang Reset Mạng & làm mới DNS (FlushDNS, Winsock, IP)...")
+                    dlg.update_progress(15, "Đang kiểm tra & gỡ bỏ Proxy hệ thống bị kẹt (nếu có)...")
+                proxy_res = self._enterprise_repair.fix_dead_proxy()
+                actions.append(proxy_res.summary)
+
+                if dlg:
+                    dlg.update_progress(40, "Đang Reset Mạng & làm mới DNS (FlushDNS, Winsock, IP)...")
                 net_res = self._system_repair.reset_network_and_dns()
                 actions.append(net_res.summary)
                 actions.extend(net_res.details)
 
                 if dlg:
-                    dlg.update_progress(55, "Đang dọn dẹp tệp tin tạm (%TEMP%, Windows\\Temp, Prefetch)...")
-                temp_res = self._system_repair.clean_temp_files()
-                actions.append(temp_res.summary)
+                    dlg.update_progress(70, "Đang đồng bộ giờ, khôi phục Windows Installer & chia sẻ LAN/SMB...")
+                ent_res = self._enterprise_repair.repair_enterprise_services()
+                actions.append(ent_res.summary)
 
                 if dlg:
-                    dlg.update_progress(80, "Đang kiểm tra Event Viewer (15 phút) và tài nguyên hệ thống...")
-                events = self._system_repair.get_recent_event_errors(minutes=15, max_events=10)
-                ev_summary = self._system_repair.summarize_event_errors(events)
-                if events:
-                    warnings.append(ev_summary)
-                else:
-                    actions.append(ev_summary)
-
-                alert = self._system_repair.check_high_resource_processes()
-                if alert.hung_processes:
-                    hung_names = ", ".join(p["name"] for p in alert.hung_processes)
-                    warnings.append(f"Phát hiện ứng dụng bị đơ: {hung_names}")
-                    if any(p["name"].lower() == "explorer" for p in alert.hung_processes):
-                        exp_res = self._system_repair.restart_explorer()
-                        actions.append(exp_res.summary)
+                    dlg.update_progress(88, "Đang dọn dẹp tệp tin tạm (%TEMP%, Windows\\Temp, Prefetch)...")
+                temp_res = self._system_repair.clean_temp_files()
+                actions.append(temp_res.summary)
 
                 if dlg:
                     dlg.update_progress(100, "Hoàn tất Sửa lỗi Hệ thống & Mạng!")
                     dlg.close_safe()
 
-                self.tray.set_status("ok", "WinAutoFix AI — Đang bảo vệ Windows")
-                self.tray.notify("WinAutoFix AI", "Đã hoàn tất Reset Mạng, dọn file tạm và kiểm tra hệ thống.")
+                self.tray.set_status("ok", "WinAutoFix AI Enterprise — Đang bảo vệ Windows")
+                self.tray.notify("WinAutoFix AI", "Đã hoàn tất gỡ Proxy chết, Reset Mạng, dịch vụ LAN và dọn rác.")
 
                 self.post_ui(
                     lambda: DiagnosisPopup(
                         self.root,
-                        title="Hoàn tất Sửa lỗi Hệ thống & Mạng",
+                        title="Hoàn tất Sửa lỗi Hệ thống, Mạng & Proxy",
                         category="network",
                         root_cause=(
-                            "Đã hoàn thành làm mới cấu hình mạng/DNS, dọn dẹp tệp tạm và kiểm tra Event Viewer. "
-                            "Nếu muốn quét sâu tệp lõi Windows (SFC / DISM), hãy mở Dashboard -> Công cụ Sửa lỗi."
+                            "Đã hoàn thành kiểm tra Proxy hệ thống, làm mới DNS/Winsock/TCP-IP, "
+                            "khôi phục dịch vụ doanh nghiệp và dọn dẹp tệp tạm."
                         ),
                         actions=actions,
                         warnings=warnings,
@@ -434,7 +484,6 @@ class WinAutoFixApp:
         threading.Thread(target=_worker, name="SystemNetFix-Worker", daemon=True).start()
 
     def _handle_monitor_hardware_alert(self, hw: HardwareErrorMatch) -> None:
-        """Display immediate Vietnamese physical guidance popup when monitor catches a hardware error."""
         self.tray.notify("Cảnh báo lỗi phần cứng máy in!", hw.title)
         self.post_ui(
             lambda: DiagnosisPopup(
@@ -448,7 +497,6 @@ class WinAutoFixApp:
         )
 
     def trigger_quit(self) -> None:
-        """Shut down monitor, system tray, and Tk mainloop cleanly."""
         self.logger.info("Đang thoát WinAutoFix AI theo yêu cầu người dùng...")
         self._running = False
         self.monitor.stop()
@@ -468,14 +516,10 @@ class WinAutoFixApp:
 
         self.post_ui(_shutdown_tk)
 
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
-
     def run(self) -> None:
         self.logger.info(
-            "Khởi chạy WinAutoFix AI v%s (Admin=%s, Minimized=%s).",
-            self.config.get("version", "1.0.0"),
+            "Khởi chạy WinAutoFix AI Enterprise v%s (Admin=%s, Minimized=%s).",
+            self.config.get("version", "2.0.0"),
             is_admin(),
             self._start_minimized,
         )
@@ -486,8 +530,8 @@ class WinAutoFixApp:
             self.trigger_open_dashboard()
         else:
             self.tray.notify(
-                "WinAutoFix AI đang chạy ngầm",
-                "Chuột phải vào biểu tượng ở khay hệ thống để Quét nhanh hoặc AI Chẩn đoán lỗi.",
+                "WinAutoFix AI Enterprise đang chạy ngầm",
+                "Chuột phải biểu tượng ở khay hệ thống để Quét sâu, Sửa Office hoặc AI Chẩn đoán.",
             )
 
         self.root.after(120, self._drain_ui_queue)
@@ -495,22 +539,10 @@ class WinAutoFixApp:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="WinAutoFix AI — Tự động chẩn đoán & sửa lỗi Windows")
-    parser.add_argument(
-        "--minimized",
-        action="store_true",
-        help="Khởi chạy ẩn trực tiếp xuống khay hệ thống (System Tray).",
-    )
-    parser.add_argument(
-        "--dashboard",
-        action="store_true",
-        help="Mở sẵn Bảng điều khiển (Dashboard) ngay khi khởi chạy.",
-    )
-    parser.add_argument(
-        "--no-uac",
-        action="store_true",
-        help="Không tự động yêu cầu nâng quyền Administrator (UAC) lúc khởi động.",
-    )
+    parser = argparse.ArgumentParser(description="WinAutoFix AI Enterprise — Tự động chẩn đoán & sửa lỗi Windows")
+    parser.add_argument("--minimized", action="store_true", help="Khởi chạy ẩn xuống khay hệ thống.")
+    parser.add_argument("--dashboard", action="store_true", help="Mở sẵn Bảng điều khiển (Dashboard).")
+    parser.add_argument("--no-uac", action="store_true", help="Không tự yêu cầu nâng quyền UAC lúc khởi động.")
     return parser.parse_args(argv)
 
 
@@ -518,14 +550,12 @@ def main() -> int:
     enable_dpi_awareness()
     args = parse_args()
 
-    # Automatically request UAC elevation on Windows so Spooler/SFC/DISM/Netsh work seamlessly
     if sys.platform == "win32" and not args.no_uac and not is_admin():
         if elevate_as_admin():
             return 0
 
     lock = SingleInstanceLock()
     if not lock.acquire():
-        # Another instance is already running in the tray
         return 0
 
     try:

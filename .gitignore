@@ -9,6 +9,7 @@ build/
 dist/
 *.spec
 logs/
+reports/
 *.log
 .DS_Store
 Thumbs.db

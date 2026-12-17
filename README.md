@@ -40,9 +40,12 @@ toolRepair/
 │   ├── config_manager.py    # Quản lý config.json, mã hóa DPAPI & Registry tự khởi động
 │   ├── system_utils.py      # Nâng quyền UAC, chạy PowerShell/CMD ẩn hoàn toàn, chụp màn hình
 │   ├── safety.py            # Safety Guardrails 3 lớp (SAFE_AUTO / CONFIRM / BLOCKED)
+│   ├── deep_diagnostics.py  # Quét sâu song song 10 phân hệ (~2-4s), điểm sức khỏe & tự sửa mục tiêu
+│   ├── office_apps_fix.py   # Sửa file Excel/Word/PowerPoint hỏng (OOXML/Zone.Identifier) & bộ Office
+│   ├── enterprise_fix.py    # Gỡ Proxy chết, Windows Update, Âm thanh/Driver, LAN/SMB, Restore Point, HTML Report
 │   ├── printer_fix.py       # Module Printer Doctor & nhận diện lỗi phần cứng máy in
-│   ├── system_fix.py        # Module Event Viewer 15p, SFC/DISM, Mạng, Temp, CPU/RAM >90%
-│   ├── ai_engine.py         # Module AI Vision & Context đa model (google-genai) có tự chuyển khi hết hạn mức
+│   ├── system_fix.py        # Module Event Viewer, SFC/DISM, Mạng, Temp, CPU/RAM >90%
+│   ├── ai_engine.py         # Module AI Vision + Prompt nhập trước + Đính kèm file (đa model auto-failover)
 │   ├── model_manager.py     # Danh mục Gemini/Gemma, đồng bộ API thực tế, theo dõi RPM/RPD & auto-failover
 │   └── monitor.py           # Tiến trình giám sát ngầm siêu nhẹ
 ├── ui/

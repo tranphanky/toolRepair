@@ -1,4 +1,4 @@
-"""System Tray Manager using pystray + Pillow for ultra-lightweight 1-Click access."""
+"""System Tray Manager using pystray + Pillow for ultra-lightweight 1-Click enterprise access."""
 
 from __future__ import annotations
 
@@ -21,12 +21,13 @@ STATUS_COLORS: dict[str, tuple[int, int, int] | None] = {
 
 
 class TrayManager:
-    """Manages the Windows Taskbar System Tray icon, 1-Click menu, and toast notifications."""
+    """Manages the Windows Taskbar System Tray icon, 1-Click enterprise menu, and toast notifications."""
 
     def __init__(
         self,
         on_quick_autofix: Callable[[], None],
         on_ai_capture_fix: Callable[[], None],
+        on_office_fix: Callable[[], None],
         on_printer_doctor: Callable[[], None],
         on_system_network_fix: Callable[[], None],
         on_open_dashboard: Callable[[], None],
@@ -34,6 +35,7 @@ class TrayManager:
     ) -> None:
         self._on_quick_autofix = on_quick_autofix
         self._on_ai_capture_fix = on_ai_capture_fix
+        self._on_office_fix = on_office_fix
         self._on_printer_doctor = on_printer_doctor
         self._on_system_network_fix = on_system_network_fix
         self._on_open_dashboard = on_open_dashboard
@@ -50,28 +52,32 @@ class TrayManager:
         }
 
     def _build_menu(self) -> pystray.Menu:
-        """Create the clean 6-item Vietnamese 1-Click System Tray context menu."""
+        """Create the clean Vietnamese 1-Click System Tray context menu."""
         return pystray.Menu(
             pystray.MenuItem(
-                "⚡ Quét & Sửa lỗi nhanh (1-Click Auto-Fix)",
+                "⚡ Quét sâu & Sửa lỗi nhanh (1-Click Auto-Fix)",
                 lambda _icon, _item: self._on_quick_autofix(),
             ),
             pystray.MenuItem(
-                "🤖 AI Chụp & Sửa lỗi đang hiện trên màn hình",
+                "🤖 AI Chẩn đoán & Sửa lỗi (Nhập mô tả / Chụp màn hình)",
                 lambda _icon, _item: self._on_ai_capture_fix(),
             ),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "📊 Sửa lỗi Office & File Excel/Word",
+                lambda _icon, _item: self._on_office_fix(),
+            ),
             pystray.MenuItem(
                 "🖨️ Sửa lỗi Máy in chuyên sâu (Printer Doctor)",
                 lambda _icon, _item: self._on_printer_doctor(),
             ),
             pystray.MenuItem(
-                "🛠️ Sửa lỗi Hệ thống & File (Windows/Network)",
+                "🛠️ Sửa lỗi Hệ thống, Mạng & Proxy",
                 lambda _icon, _item: self._on_system_network_fix(),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                "📊 Mở Bảng điều khiển (Dashboard)",
+                "🖥️ Mở Bảng điều khiển (Dashboard)",
                 lambda _icon, _item: self._on_open_dashboard(),
                 default=True,
             ),
@@ -86,7 +92,7 @@ class TrayManager:
         self._icon = pystray.Icon(
             name="WinAutoFixAI",
             icon=self._icons["ok"],
-            title="WinAutoFix AI — Đang bảo vệ Windows (Chuột phải để thao tác)",
+            title="WinAutoFix AI Enterprise — Đang bảo vệ Windows (Chuột phải để thao tác)",
             menu=self._build_menu(),
         )
         self._thread = threading.Thread(

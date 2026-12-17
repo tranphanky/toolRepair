@@ -73,8 +73,9 @@ _BLOCKED_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 # ---------------------------------------------------------------------------
 
 _SAFE_SERVICES = (
-    r"spooler|dnscache|dhcp|wlansvc|lanmanworkstation|audiosrv|audioendpointbuilder|"
-    r"wuauserv|bits|cryptsvc|themes|uxsms|timebroker|w32time|nlasvc|netman|fdphost|fdrespub"
+    r"spooler|dnscache|dhcp|wlansvc|lanmanworkstation|lanmanserver|audiosrv|audioendpointbuilder|"
+    r"wuauserv|bits|cryptsvc|themes|uxsms|timebroker|w32time|nlasvc|netman|fdphost|fdrespub|"
+    r"msiserver|clicktorunsvc|mpssvc"
 )
 
 _SAFE_AUTO_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -95,6 +96,13 @@ _SAFE_AUTO_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^clear-dnsclientcache$", re.I), "Xóa DNS Client Cache."),
     (re.compile(r"^restart-netadapter\s+-name\s+['\"][^'\"`$;|&]+['\"](\s+-confirm:\$false)?$", re.I),
      "Khởi động lại card mạng."),
+
+    # Enterprise Time, Installer, Driver rescan & Unblock-File (Office Protected View fix)
+    (re.compile(r"^w32tm(\.exe)?\s+/resync(\s+/force)?$", re.I), "Đồng bộ đồng hồ thời gian Windows."),
+    (re.compile(r"^pnputil(\.exe)?\s+/scan-devices$", re.I), "Quét làm mới phần cứng Plug-and-Play."),
+    (re.compile(r"^msiexec(\.exe)?\s+/regserver$", re.I), "Đăng ký lại dịch vụ Windows Installer."),
+    (re.compile(r"^unblock-file\s+-(literal)?path\s+['\"][^'\"`$;|&]+['\"](\s+-erroraction\s+\w+)?$", re.I),
+     "Gỡ bỏ cờ chặn Internet (Zone.Identifier) cho tệp Office/tài liệu."),
 
     # Printer & Spooler cleanup
     (re.compile(r"^remove-item\s+(-path\s+)?['\"]?c:\\windows\\system32\\spool\\printers\\\*['\"]?(\s+-(force|erroraction\s+\w+))*$", re.I),

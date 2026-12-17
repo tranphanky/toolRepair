@@ -430,92 +430,58 @@ class SystemRepair:
     # ------------------------------------------------------------------
 
     def run_quick_autofix(self, progress_cb: ProgressCallback | None = None) -> QuickFixReport:
-        """Run comprehensive 1-Click scan & auto-remediation for Spooler, Network, Event Log, Temp, and Processes."""
-        logger.info("========== Bắt đầu Quét & Sửa lỗi nhanh (1-Click Auto-Fix) ==========")
-        actions: list[str] = []
+        """Run ultra-fast parallel deep scan (~2-4s) and surgically auto-fix all detected issues."""
+        from core.deep_diagnostics import DeepDiagnostics
+
+        logger.info("========== Bắt đầu Quét sâu & Sửa lỗi nhanh (1-Click Enterprise Auto-Fix) ==========")
+        diag = DeepDiagnostics()
+
+        def _scan_cb(pct: int, msg: str) -> None:
+            if progress_cb:
+                progress_cb(int(pct * 0.55), msg)
+
+        deep_report = diag.run_fast_scan(progress_cb=_scan_cb)
+
+        def _fix_cb(pct: int, msg: str) -> None:
+            if progress_cb:
+                progress_cb(55 + int(pct * 0.45), msg)
+
+        actions: list[str] = [
+            f"Đã hoàn tất quét sâu 10 phân hệ trong {deep_report.scan_duration_sec:.1f}s "
+            f"(Điểm sức khỏe: {deep_report.health_score}/100 — {deep_report.health_grade})."
+        ]
+        fix_actions = diag.auto_fix_findings(deep_report, progress_cb=_fix_cb)
+        actions.extend(fix_actions)
+
         warnings: list[str] = []
+        for f in deep_report.findings:
+            if not f.auto_fixable or f.severity == "critical":
+                line = f"[{f.severity.upper()}] {f.title} — {f.detail}"
+                if f.manual_guidance:
+                    line += f" | Gợi ý: {f.manual_guidance}"
+                warnings.append(line)
 
-        # 1. Print Spooler & Printers
-        if progress_cb:
-            progress_cb(10, "1/5 — Đang kiểm tra Print Spooler và máy in...")
-        doctor = PrinterDoctor()
-        printer_diag = doctor.diagnose()
-        if printer_diag.issues_found:
-            if progress_cb:
-                progress_cb(22, "Phát hiện lỗi máy in — đang tự động xử lý Printer Doctor...")
-            printer_diag = doctor.auto_fix_printers()
-            actions.extend(printer_diag.actions_taken)
-            if printer_diag.hardware_errors:
-                warnings.append(printer_diag.summary)
-        else:
-            actions.append("Print Spooler & Máy in: Hoạt động bình thường.")
-
-        # 2. Network & DNS
-        if progress_cb:
-            progress_cb(40, "2/5 — Đang kiểm tra kết nối Mạng & DNS...")
-        online, net_msg = self.check_network_online()
-        if not online:
-            if progress_cb:
-                progress_cb(50, "Phát hiện sự cố mạng — đang tự động Reset DNS & Winsock...")
-            net_res = self.reset_network_and_dns()
-            actions.append(net_res.summary)
-            if not net_res.success:
-                warnings.append("Cảnh báo mạng: Vẫn chưa khôi phục được Internet, hãy kiểm tra cáp/Wi-Fi.")
-        else:
-            # Always perform fast safe DNS cache refresh
-            run_hidden_cmd("ipconfig /flushdns", timeout=15)
-            actions.append(f"Mạng & DNS: {net_msg} (đã làm mới bộ nhớ đệm DNS).")
-
-        # 3. Event Viewer (last 15 minutes Error & Critical)
-        if progress_cb:
-            progress_cb(65, "3/5 — Đang phân tích Event Viewer (15 phút gần nhất)...")
-        event_errors = self.get_recent_event_errors(minutes=15, max_events=15)
-        event_summary = self.summarize_event_errors(event_errors)
-        if event_errors:
-            warnings.append(event_summary)
-        else:
-            actions.append(event_summary)
-
-        # 4. Temp cleanup
-        if progress_cb:
-            progress_cb(78, "4/5 — Đang dọn dẹp các tệp tin tạm thừa...")
-        temp_res = self.clean_temp_files()
-        actions.append(temp_res.summary)
-
-        # 5. CPU / RAM & Hung processes
-        if progress_cb:
-            progress_cb(90, "5/5 — Đang kiểm tra tiến trình treo và tài nguyên CPU/RAM...")
-        res_alert = self.check_high_resource_processes()
-        if res_alert.is_abnormal:
-            if res_alert.cpu_percent >= 90 or res_alert.ram_percent >= 90:
-                top_names = ", ".join(
-                    f"{p['name']} (CPU {p['cpu_percent']}%, RAM {p['ram_percent']}%)"
-                    for p in res_alert.heavy_processes[:3]
-                )
-                warnings.append(
-                    f"Tài nguyên cao bất thường: CPU {res_alert.cpu_percent}%, RAM {res_alert.ram_percent}%. "
-                    f"Tiến trình nặng nhất: {top_names or 'Không xác định'}."
-                )
-            if res_alert.hung_processes:
-                hung_names = ", ".join(p["name"] for p in res_alert.hung_processes)
-                warnings.append(f"Phát hiện ứng dụng bị treo (Not Responding): {hung_names}.")
-                if any(p["name"].lower() == "explorer" for p in res_alert.hung_processes):
-                    exp_res = self.restart_explorer()
-                    actions.append(exp_res.summary)
-        else:
-            actions.append(
-                f"Tài nguyên hệ thống ổn định (CPU {res_alert.cpu_percent}%, "
-                f"RAM {res_alert.ram_percent}% — {res_alert.ram_used_gb}/{res_alert.ram_total_gb} GB)."
+        printer_diag = None
+        if deep_report.hardware_printer_alerts:
+            printer_diag = PrinterDiagnosticReport(
+                spooler_status=deep_report.spooler_status,
+                hardware_errors=deep_report.hardware_printer_alerts,
+                success=False,
+                summary=deep_report.hardware_printer_alerts[0].title,
             )
 
         if progress_cb:
-            progress_cb(100, "Hoàn tất Quét & Sửa lỗi nhanh!")
+            progress_cb(100, "Hoàn tất Quét sâu & Sửa lỗi nhanh!")
 
         overall_ok = len(warnings) == 0
         summary = (
-            "Hệ thống đã được kiểm tra và tối ưu sạch sẽ — không còn lỗi tồn đọng!"
+            f"Hệ thống ổn định (Điểm {deep_report.health_score}/100, quét trong {deep_report.scan_duration_sec:.1f}s) "
+            "— đã tự động xử lý xong các hạng mục cần thiết!"
             if overall_ok
-            else f"Đã tự động xử lý các hạng mục an toàn. Có {len(warnings)} cảnh báo cần bạn lưu ý."
+            else (
+                f"Đã quét sâu ({deep_report.scan_duration_sec:.1f}s, Điểm {deep_report.health_score}/100) "
+                f"và tự sửa các lỗi an toàn. Còn {len(warnings)} cảnh báo cần bạn xem chi tiết."
+            )
         )
         logger.info("========== Kết thúc Quick Auto-Fix: %s ==========", summary)
 
@@ -523,8 +489,6 @@ class SystemRepair:
             success=overall_ok,
             summary=summary,
             printer_report=printer_diag,
-            event_errors=event_errors,
-            resource_alert=res_alert,
             actions_taken=actions,
             warnings=warnings,
         )

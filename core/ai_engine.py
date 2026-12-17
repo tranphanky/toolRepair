@@ -1,4 +1,4 @@
-"""Module AI Agent: Multi-Model Gemini/Gemma Vision + Context Diagnostics with Auto-Quota Failover."""
+"""Module AI Agent: Enterprise Multi-Model Gemini/Gemma Vision & Prompt-Driven Diagnostics with Auto-Quota Failover."""
 
 from __future__ import annotations
 
@@ -6,37 +6,45 @@ import io
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from core.config_manager import ConfigManager
+from core.deep_diagnostics import DeepDiagnostics
 from core.logger import get_logger
 from core.model_manager import ModelManager, ModelSpec, classify_api_error
+from core.office_apps_fix import LEGACY_OFFICE_EXTENSIONS, OOXML_EXTENSIONS, OfficeDoctor
 from core.printer_fix import PrinterDoctor, detect_hardware_error_from_text
 from core.safety import SafetyGuard, SafetyLevel
-from core.system_utils import ActiveWindowInfo, capture_active_window_or_screen
+from core.system_utils import ActiveWindowInfo, capture_active_window_or_screen, get_active_window_info
 
 logger = get_logger("AIEngine")
 
 ProgressCallback = Callable[[int, str], None]
 ConfirmCallback = Callable[[str, str], bool]
 
-VALID_CATEGORIES = ("software", "hardware", "network", "printer")
+VALID_CATEGORIES = ("software", "hardware", "network", "printer", "office", "driver", "security")
 
-SYSTEM_PROMPT = """Bạn là WinAutoFix AI — chuyên gia cấp cao về hệ thống Windows, mạng và sửa lỗi máy in (Senior Windows Systems Engineer).
-Nhiệm vụ của bạn: Phân tích ảnh chụp màn hình cửa sổ lỗi kèm ngữ cảnh hệ thống (tên tiến trình đang mở, 5 lỗi Event Viewer mới nhất), sau đó chẩn đoán chính xác và đưa ra phương án xử lý an toàn.
+SYSTEM_PROMPT = """Bạn là WinAutoFix AI Enterprise — Kỹ sư Hệ thống Windows Cấp cao (Senior L3 Enterprise IT Engineer) kiêm chuyên gia Microsoft Office (Excel/Word/Outlook), Mạng doanh nghiệp, Driver phần cứng và Máy in.
+
+Nhiệm vụ của bạn: Phân tích ĐỒNG THỜI:
+1. Yêu cầu / mô tả sự cố do người dùng nhập trực tiếp (rất quan trọng — nhiều lỗi không xuất hiện trên màn hình!).
+2. Ảnh chụp màn hình cửa sổ lỗi (nếu có đính kèm).
+3. Báo cáo quét sâu hệ thống thực tế (Event Viewer 24h, Device Manager lỗi Driver, Dịch vụ Windows, Proxy/Mạng, Ổ đĩa, Office zombie/DisabledItems, Máy in).
+4. Kết quả kiểm tra cấu trúc tệp đính kèm (.xlsx/.docx/.pptx/.log nếu người dùng chọn).
 
 QUY TẮC BẮT BUỘC:
 1. Trả về DUY NHẤT một đối tượng JSON hợp lệ (không bọc markdown, không giải thích thừa ngoài JSON) với đúng 5 trường:
-   - "error_name": string — Tên lỗi ngắn gọn, rõ ràng bằng tiếng Việt có dấu.
-   - "category": string — Chỉ chọn đúng 1 trong 4 giá trị: "software", "hardware", "network", "printer".
-   - "root_cause": string — Giải thích ngắn gọn, dễ hiểu nguyên nhân gốc rễ bằng tiếng Việt cho người dùng phổ thông.
-   - "auto_fix_commands": array of strings — Danh sách các lệnh PowerShell hoặc CMD AN TOÀN trên Windows để khắc phục lỗi.
-     * NẾU LÀ LỖI PHẦN CỨNG (ví dụ: Canon LBP2900 Error Code E100 0000 - Laser scanner unit error, kẹt giấy, hết mực, hỏng ổ cứng, lỗi RAM, lỏng cáp, quá nhiệt): BẮT BUỘC để "auto_fix_commands": [] (rỗng) và đặt "category": "hardware" (hoặc "printer" nếu là lỗi phần cứng máy in nhưng vẫn để auto_fix_commands rỗng).
-     * CHỈ đề xuất lệnh ngắn gọn, rõ ràng, KHÔNG dùng lệnh nguy hiểm (format, diskpart, bcdedit, xóa C:\\, tải file từ internet, Invoke-Expression).
-     * Ưu tiên các lệnh an toàn như: Stop-Service/Start-Service/Restart-Service Spooler, Remove-Item 'C:\\Windows\\System32\\spool\\PRINTERS\\*' -Force, ipconfig /flushdns, netsh winsock reset, netsh int ip reset, sfc /scannow, DISM /Online /Cleanup-Image /RestoreHealth, Restart-NetAdapter.
-   - "manual_steps": array of strings — Các bước hướng dẫn thao tác tay cụ thể bằng tiếng Việt (đánh số 1, 2, 3...) nếu người dùng cần thao tác vật lý hoặc kiểm tra thêm.
+   - "error_name": string — Tên lỗi ngắn gọn, chính xác bằng tiếng Việt có dấu.
+   - "category": string — Chỉ chọn đúng 1 trong 7 giá trị: "software", "hardware", "network", "printer", "office", "driver", "security".
+   - "root_cause": string — Giải thích rõ ràng, sâu sắc nguyên nhân gốc rễ (kèm tên file/tiến trình/mã lỗi cụ thể từ dữ liệu quét sâu) bằng tiếng Việt dễ hiểu.
+   - "auto_fix_commands": array of strings — Danh sách các lệnh PowerShell hoặc CMD AN TOÀN trên Windows để xử lý triệt để vấn đề.
+     * NẾU LÀ LỖI PHẦN CỨNG (ví dụ: Canon LBP2900 Error Code E100 0000, kẹt giấy, hết mực, ổ cứng SMART hỏng, lỗi RAM, lỏng cáp): BẮT BUỘC để "auto_fix_commands": [] (rỗng) và đặt "category": "hardware".
+     * CHỈ đề xuất lệnh chính xác, an toàn, KHÔNG dùng lệnh nguy hiểm (format, diskpart, bcdedit, xóa C:\\, tải file từ internet, Invoke-Expression).
+     * Các lệnh ưu tiên: Stop-Service/Start-Service/Restart-Service (Spooler, AudioSrv, wuauserv, BITS, ClickToRunSvc, w32time, LanmanWorkstation, msiserver), Remove-Item 'C:\\Windows\\System32\\spool\\PRINTERS\\*' -Force, ipconfig /flushdns, netsh winsock reset, netsh int ip reset, w32tm /resync /force, pnputil /scan-devices, msiexec /regserver, Unblock-File -LiteralPath '...', sfc /scannow, DISM /Online /Cleanup-Image /RestoreHealth.
+   - "manual_steps": array of strings — Các bước hướng dẫn thao tác tay chi tiết, đánh số 1, 2, 3... bằng tiếng Việt.
 
-2. Nếu ảnh chụp màn hình KHÔNG hiển thị lỗi rõ ràng, hãy vẫn phân tích dựa trên Event Viewer và tiến trình đang mở; nếu hệ thống hoàn toàn bình thường, nêu rõ trong "error_name" và để "auto_fix_commands": [].
+2. Ưu tiên giải quyết đúng trọng tâm yêu cầu người dùng đã nhập (nếu có), kết hợp bằng chứng từ ảnh chụp và log quét sâu hệ thống.
 """
 
 RESPONSE_SCHEMA = {
@@ -45,7 +53,7 @@ RESPONSE_SCHEMA = {
         "error_name": {"type": "STRING"},
         "category": {
             "type": "STRING",
-            "enum": ["software", "hardware", "network", "printer"],
+            "enum": list(VALID_CATEGORIES),
         },
         "root_cause": {"type": "STRING"},
         "auto_fix_commands": {
@@ -167,10 +175,7 @@ def parse_ai_response(raw_text: str) -> AIDiagnosisResult:
 
 
 def _prepare_image_bytes(image: Any, max_width: int = 1600, compact_jpeg: bool = False) -> tuple[bytes, str]:
-    """Resize large screenshots while preserving crisp error text.
-
-    Uses compact JPEG for low-TPM models (e.g., Gemma 16K TPM) and crisp PNG for Gemini Flash.
-    """
+    """Resize large screenshots while preserving crisp error text."""
     from PIL import Image
 
     img = image
@@ -192,57 +197,51 @@ def _prepare_image_bytes(image: Any, max_width: int = 1600, compact_jpeg: bool =
     return buf.getvalue(), "image/png"
 
 
-def _collect_lightweight_context(win_info: ActiveWindowInfo | None) -> str:
-    """Collect active window metadata, top active processes, and 5 latest Event Viewer errors."""
-    lines: list[str] = []
+def _inspect_attached_file(attached_file: str | None) -> tuple[str, list[str]]:
+    """Inspect an optional user-attached Excel/Word/PowerPoint or text/log file.
 
-    if win_info:
-        lines.append(f"- Cửa sổ đang mở (Active Window): {win_info.title or '(Không có tiêu đề)'}")
-        lines.append(f"- Tiến trình cửa sổ đang mở: {win_info.process_name or '(Không rõ)'} (PID {win_info.pid})")
-        if win_info.dialog_text:
-            lines.append(f"- Nội dung chữ đọc được từ hộp thoại: {win_info.dialog_text[:400]}")
+    Returns ``(context_text_for_ai, auto_repair_notes)``.
+    """
+    if not attached_file:
+        return "", []
+    path = Path(attached_file)
+    if not path.exists() or not path.is_file():
+        return f"- Tệp đính kèm không tồn tại: {attached_file}", []
 
-    proc_names: list[str] = []
+    ext = path.suffix.lower()
+    notes: list[str] = []
+
+    if ext in (OOXML_EXTENSIONS | LEGACY_OFFICE_EXTENSIONS):
+        office_doc = OfficeDoctor()
+        rep = office_doc.inspect_office_file(path)
+        lines = [
+            f"=== PHÂN TÍCH TỆP OFFICE ĐÍNH KÈM: {path.name} ({path.stat().st_size:,} bytes) ===",
+            f"- Đường dẫn: {path}",
+            f"- Tình trạng: {'Bình thường' if rep.is_healthy else 'PHÁT HIỆN LỖI'}",
+        ]
+        if rep.issues:
+            lines.extend(f"  * {iss}" for iss in rep.issues)
+            # Automatically create safe backup & repair corrupted/blocked Office file!
+            repaired = office_doc.repair_office_file(path)
+            notes.extend(repaired.actions_taken)
+            lines.append("- Đã chạy tự động sao lưu & sửa cấu trúc tệp:")
+            lines.extend(f"  * {act}" for act in repaired.actions_taken)
+        return "\n".join(lines), notes
+
+    # Text / Log / Config file inspection (read last 3500 chars safely)
     try:
-        import psutil
-
-        procs = sorted(
-            psutil.process_iter(["name", "memory_percent"]),
-            key=lambda p: p.info.get("memory_percent") or 0.0,
-            reverse=True,
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        snippet = raw[-3500:]
+        return (
+            f"=== NỘI DUNG TỆP LOG/VĂN BẢN ĐÍNH KÈM: {path.name} ===\n{snippet}",
+            [f"📎 Đã đọc nội dung tệp đính kèm '{path.name}' gửi AI phân tích."],
         )
-        for p in procs[:8]:
-            name = p.info.get("name")
-            mem = p.info.get("memory_percent") or 0.0
-            if name:
-                proc_names.append(f"{name} ({mem:.1f}% RAM)")
-    except Exception:
-        pass
-    if proc_names:
-        lines.append("- Các tiến trình tiêu thụ RAM cao nhất: " + ", ".join(proc_names))
-
-    try:
-        from core.system_fix import SystemRepair
-
-        repair = SystemRepair()
-        events = repair.get_recent_event_errors(minutes=30, max_events=5)
-        if events:
-            lines.append("- 5 lỗi Event Viewer mới nhất (System & Application):")
-            for ev in events:
-                lines.append(
-                    f"  * [{ev.time_created}] [{ev.log_name}/{ev.level}] "
-                    f"{ev.provider} (ID {ev.event_id}): {ev.message[:180]}"
-                )
-        else:
-            lines.append("- Event Viewer: Không có lỗi Error/Critical mới trong 30 phút gần nhất.")
-    except Exception as exc:
-        lines.append(f"- Event Viewer: Không đọc được ({exc}).")
-
-    return "\n".join(lines)
+    except OSError as exc:
+        return f"- Không đọc được tệp đính kèm '{path.name}': {exc}", []
 
 
 class AIEngine:
-    """Coordinates Multi-Model Gemini/Gemma Vision analysis, auto-quota failover, and safe execution."""
+    """Coordinates Multi-Model Gemini/Gemma Vision + Deep Context + Prompt-Driven Diagnostics."""
 
     def __init__(self, config: ConfigManager, model_manager: ModelManager | None = None) -> None:
         self.config = config
@@ -252,32 +251,39 @@ class AIEngine:
         self,
         client: Any,
         spec: ModelSpec,
-        screenshot: Any,
+        screenshot: Any | None,
         context_text: str,
+        user_prompt: str = "",
     ) -> str:
-        """Invoke one Gemini/Gemma model, adapting prompt/schema/image format automatically."""
+        """Invoke one Gemini/Gemma model (supports both Vision+Text and pure Text-only fast mode)."""
         from google.genai import types
 
-        user_prompt = (
-            "Hãy phân tích ảnh chụp màn hình đính kèm cùng ngữ cảnh hệ thống Windows dưới đây "
-            "và trả về JSON chẩn đoán đúng chuẩn:\n\n"
-            f"{context_text}"
+        prompt_parts: list[str] = []
+        if user_prompt.strip():
+            prompt_parts.append(f"=== YÊU CẦU / MÔ TẢ SỰ CỐ TỪ NGƯỜI DÙNG ===\n{user_prompt.strip()}\n")
+        prompt_parts.append(
+            "Hãy phân tích kỹ thông tin dưới đây"
+            + (" cùng ảnh chụp màn hình đính kèm" if screenshot is not None else " (không đính kèm ảnh chụp màn hình)")
+            + " và trả về JSON chẩn đoán đúng chuẩn:\n\n"
+            + context_text
         )
+        full_user_prompt = "\n".join(prompt_parts)
 
-        is_compact = spec.tpm_limit <= 32_000 or spec.is_gemma
-        img_bytes, mime_type = _prepare_image_bytes(
-            screenshot,
-            max_width=960 if is_compact else 1600,
-            compact_jpeg=is_compact,
-        )
+        contents: list[Any] = []
+        if screenshot is not None:
+            is_compact = spec.tpm_limit <= 32_000 or spec.is_gemma
+            img_bytes, mime_type = _prepare_image_bytes(
+                screenshot,
+                max_width=960 if is_compact else 1600,
+                compact_jpeg=is_compact,
+            )
+            contents.append(types.Part.from_bytes(data=img_bytes, mime_type=mime_type))
 
         if spec.supports_system_instruction and spec.supports_structured_json:
+            contents.append(full_user_prompt)
             response = client.models.generate_content(
                 model=spec.api_id,
-                contents=[
-                    types.Part.from_bytes(data=img_bytes, mime_type=mime_type),
-                    user_prompt,
-                ],
+                contents=contents if len(contents) > 1 else full_user_prompt,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_PROMPT,
                     temperature=0.1,
@@ -288,29 +294,27 @@ class AIEngine:
             return response.text or ""
 
         # Adaptive path for Gemma / models without native system_instruction or response_schema
-        combined_prompt = f"{SYSTEM_PROMPT}\n\n{user_prompt}"
-        try:
-            response = client.models.generate_content(
-                model=spec.api_id,
-                contents=[
-                    types.Part.from_bytes(data=img_bytes, mime_type=mime_type),
-                    combined_prompt,
-                ],
-                config=types.GenerateContentConfig(temperature=0.1),
-            )
-            return response.text or ""
-        except Exception as exc:
-            # If this Gemma variant does not accept image parts, retry with rich text context
-            err_low = str(exc).lower()
-            if any(k in err_low for k in ("image", "multimodal", "unsupported", "mime", "modality")):
-                logger.info("Model '%s' không hỗ trợ ảnh trực tiếp, chuyển sang phân tích ngữ cảnh chữ.", spec.api_id)
+        combined_prompt = f"{SYSTEM_PROMPT}\n\n{full_user_prompt}"
+        if screenshot is not None:
+            try:
                 response = client.models.generate_content(
                     model=spec.api_id,
-                    contents=combined_prompt,
+                    contents=[contents[0], combined_prompt],
                     config=types.GenerateContentConfig(temperature=0.1),
                 )
                 return response.text or ""
-            raise
+            except Exception as exc:
+                err_low = str(exc).lower()
+                if not any(k in err_low for k in ("image", "multimodal", "unsupported", "mime", "modality")):
+                    raise
+                logger.info("Model '%s' không hỗ trợ ảnh trực tiếp, chuyển sang phân tích ngữ cảnh chữ.", spec.api_id)
+
+        response = client.models.generate_content(
+            model=spec.api_id,
+            contents=combined_prompt,
+            config=types.GenerateContentConfig(temperature=0.1),
+        )
+        return response.text or ""
 
     def test_api_key(self, api_key: str) -> tuple[bool, str]:
         """Sync enabled models from API Key and verify live generation using the best available model."""
@@ -318,7 +322,6 @@ class AIEngine:
         if not key:
             return False, "Vui lòng nhập Gemini API Key trước khi kiểm tra."
 
-        # Step 1: Sync exact live models available on this API Key
         sync_ok, sync_msg, _ = self.model_manager.sync_models_from_api(key)
 
         try:
@@ -360,39 +363,71 @@ class AIEngine:
         confirm_callback: ConfirmCallback | None = None,
         progress_cb: ProgressCallback | None = None,
         prefer_active_window: bool | None = None,
+        user_prompt: str = "",
+        include_screenshot: bool = True,
+        include_deep_scan: bool = True,
+        attached_file: str | None = None,
     ) -> AIDiagnosisResult:
-        """Capture active window/screen, diagnose via smart multi-model failover, and apply safe fixes."""
-        logger.info("=== Bắt đầu AI Chụp & Chẩn đoán màn hình (Multi-Model Auto-Failover) ===")
+        """Run Prompt + Optional Screen + Fast Deep System Audit + File Inspection -> Multi-Model AI -> Safe Fix."""
+        logger.info(
+            "=== Bắt đầu AI Chẩn đoán (Prompt=%s, Screenshot=%s, DeepScan=%s, File=%s) ===",
+            bool(user_prompt.strip()),
+            include_screenshot,
+            include_deep_scan,
+            attached_file or "None",
+        )
 
         if prefer_active_window is None:
             prefer_active_window = self.config.get("capture_mode", "active_window") == "active_window"
 
-        # 1. Capture screenshot & active window context
-        if progress_cb:
-            progress_cb(12, "Đang chụp ảnh cửa sổ lỗi đang mở trên màn hình...")
-        try:
-            screenshot, win_info = capture_active_window_or_screen(prefer_active_window=prefer_active_window)
-        except Exception as exc:
-            msg = f"Không thể chụp ảnh màn hình: {exc}"
-            logger.error(msg)
-            return AIDiagnosisResult(
-                error_name="Lỗi chụp ảnh màn hình",
-                category="software",
-                root_cause=msg,
-                error_message=msg,
+        # 1. Optional Screenshot Capture
+        screenshot = None
+        win_info: ActiveWindowInfo | None = None
+        if include_screenshot:
+            if progress_cb:
+                progress_cb(10, "Đang chụp ảnh cửa sổ lỗi đang mở trên màn hình...")
+            try:
+                screenshot, win_info = capture_active_window_or_screen(prefer_active_window=prefer_active_window)
+            except Exception as exc:
+                logger.warning("Không thể chụp ảnh màn hình (%s) — tiếp tục bằng ngữ cảnh hệ thống.", exc)
+        else:
+            win_info = get_active_window_info()
+
+        # 2. Fast Parallel Deep System Scan + Attached File Inspection
+        context_sections: list[str] = []
+        file_repair_notes: list[str] = []
+
+        if win_info and (win_info.title or win_info.dialog_text):
+            context_sections.append(
+                f"=== CỬA SỔ ĐANG MỞ ===\n"
+                f"- Tiêu đề: {win_info.title} | Tiến trình: {win_info.process_name} (PID {win_info.pid})\n"
+                + (f"- Nội dung hộp thoại: {win_info.dialog_text[:400]}" if win_info.dialog_text else "")
             )
 
-        # 2. Collect lightweight context (processes + 5 recent Event Logs)
-        if progress_cb:
-            progress_cb(26, "Đang thu thập ngữ cảnh tiến trình và 5 lỗi Event Viewer mới nhất...")
-        context_text = _collect_lightweight_context(win_info)
+        if attached_file:
+            if progress_cb:
+                progress_cb(20, f"Đang kiểm tra chuyên sâu tệp đính kèm '{Path(attached_file).name}'...")
+            file_ctx, file_repair_notes = _inspect_attached_file(attached_file)
+            if file_ctx:
+                context_sections.append(file_ctx)
 
-        # Check API key (still allow local printer hardware catch if key unset)
+        if include_deep_scan:
+            if progress_cb:
+                progress_cb(28, "Đang quét sâu song song 10 phân hệ (Driver, Mạng/Proxy, Office, Event 24h)...")
+            try:
+                deep_report = DeepDiagnostics().run_fast_scan()
+                context_sections.append(deep_report.to_ai_context_text())
+            except Exception as exc:
+                logger.warning("Lỗi quét sâu trước AI: %s", exc)
+
+        context_text = "\n\n".join(context_sections) or "Không có ngữ cảnh bổ sung."
+
+        # Check API key (allow local hardware catch if key unset)
         api_key = self.config.get_api_key()
         if not api_key:
-            local_hw = detect_hardware_error_from_text(f"{win_info.title} {win_info.dialog_text}")
+            probe_text = f"{user_prompt} {(win_info.title if win_info else '')} {(win_info.dialog_text if win_info else '')}"
+            local_hw = detect_hardware_error_from_text(probe_text)
             if local_hw:
-                logger.info("Không có API Key nhưng phát hiện chính xác lỗi phần cứng cục bộ: %s", local_hw.code)
                 result = AIDiagnosisResult(
                     error_name=local_hw.title,
                     category="hardware",
@@ -403,6 +438,7 @@ class AIEngine:
                     window_info=win_info,
                     is_hardware_printer_issue=True,
                     model_used="Nhận diện cục bộ (Không cần API)",
+                    extra_notes=file_repair_notes,
                 )
                 self._apply_fixes(result, confirm_callback=confirm_callback, progress_cb=progress_cb)
                 return result
@@ -411,29 +447,28 @@ class AIEngine:
                 "Chưa cấu hình Gemini API Key. Hãy mở Bảng điều khiển (Dashboard) -> "
                 "Cài đặt & AI Key -> nhập Gemini API Key để sử dụng tính năng AI Chẩn đoán."
             )
-            logger.warning(msg)
             return AIDiagnosisResult(
                 error_name="Chưa cấu hình Gemini API Key",
                 category="software",
                 root_cause=msg,
                 manual_steps=[
                     "1. Truy cập https://aistudio.google.com/apikey để tạo Gemini API Key miễn phí.",
-                    "2. Chuột phải icon WinAutoFix AI ở khay hệ thống -> Mở Bảng điều khiển (Dashboard).",
-                    "3. Chọn mục Cài đặt & AI Key -> dán API Key và nhấn Lưu.",
+                    "2. Mở Dashboard -> Cài đặt & AI Key -> dán API Key và bấm 'Đồng bộ Model từ API'.",
                 ],
                 screenshot_image=screenshot,
                 window_info=win_info,
+                extra_notes=file_repair_notes,
                 error_message=msg,
             )
 
-        # 3. Auto-sync live model list once if never synced before
+        # 3. Auto-sync live models once if not synced yet
         if not self.config.get("synced_model_ids"):
             if progress_cb:
-                progress_cb(34, "Đang đồng bộ danh sách model khả dụng từ API Key của bạn...")
+                progress_cb(38, "Đang đồng bộ danh sách model khả dụng từ API Key của bạn...")
             self.model_manager.sync_models_from_api(api_key)
 
-        # 4. Run diagnosis across prioritized failover chain with live quota protection
-        candidates = self.model_manager.get_candidate_chain(require_vision=True)
+        # 4. Run diagnosis across prioritized failover chain
+        candidates = self.model_manager.get_candidate_chain(require_vision=include_screenshot)
         auto_fallback = bool(self.config.get("auto_model_fallback", True))
 
         diagnosis: AIDiagnosisResult | None = None
@@ -447,12 +482,18 @@ class AIEngine:
 
             for idx, spec in enumerate(candidates):
                 if progress_cb:
-                    pct = min(62, 40 + idx * 5)
-                    prefix = "Đang chuyển sang" if idx > 0 else "Đang gửi ảnh lên"
-                    progress_cb(pct, f"{prefix} {spec.display_name} ({spec.api_id}) phân tích...")
+                    pct = min(68, 44 + idx * 5)
+                    prefix = "Đang tự chuyển sang" if idx > 0 else "Đang phân tích bằng"
+                    progress_cb(pct, f"{prefix} {spec.display_name} ({spec.api_id})...")
 
                 try:
-                    raw_text = self._call_single_model(client, spec, screenshot, context_text)
+                    raw_text = self._call_single_model(
+                        client,
+                        spec,
+                        screenshot=screenshot,
+                        context_text=context_text,
+                        user_prompt=user_prompt,
+                    )
                     diagnosis = parse_ai_response(raw_text)
                     diagnosis.screenshot_image = screenshot
                     diagnosis.window_info = win_info
@@ -487,6 +528,7 @@ class AIEngine:
                             ],
                             screenshot_image=screenshot,
                             window_info=win_info,
+                            extra_notes=file_repair_notes,
                             error_message=str(exc),
                         )
 
@@ -513,20 +555,19 @@ class AIEngine:
                 root_cause=msg,
                 manual_steps=[
                     "1. Mở Dashboard -> Cài đặt & AI Key -> bấm 'Đồng bộ Model từ API' để cập nhật danh sách model.",
-                    "2. Kiểm tra bảng hạn mức RPM/RPD hoặc đợi 60 giây nếu vừa chạm giới hạn phút.",
-                    "3. Bật chế độ 'Tự động tiết kiệm hạn mức' để ưu tiên Flash Lite (500 RPD) và Gemma 4 (14.4K RPD).",
+                    "2. Đợi 60 giây nếu vừa chạm giới hạn RPM hoặc bật chế độ 'Tự động tiết kiệm hạn mức'.",
                 ],
                 screenshot_image=screenshot,
                 window_info=win_info,
                 fallback_notes=fallback_notes,
+                extra_notes=file_repair_notes,
                 error_message=msg,
             )
 
-        # Attach transparent model-used note at the top of extra_notes
         model_info_line = f"🤖 Model AI đã xử lý: {diagnosis.model_used} ({diagnosis.model_api_id})"
         if diagnosis.fallback_notes:
             model_info_line += " — " + " ".join(diagnosis.fallback_notes)
-        diagnosis.extra_notes.insert(0, model_info_line)
+        diagnosis.extra_notes = [model_info_line, *file_repair_notes, *diagnosis.extra_notes]
 
         # 5. Execute safe commands through SafetyGuard
         self._apply_fixes(diagnosis, confirm_callback=confirm_callback, progress_cb=progress_cb)
@@ -541,8 +582,7 @@ class AIEngine:
         """Apply automatic remediation respecting hardware rules & 3-tier Safety Guardrails."""
         if diagnosis.is_hardware_printer_issue:
             if progress_cb:
-                progress_cb(75, "Phát hiện lỗi phần cứng máy in — đang tự động hủy lệnh in bị kẹt...")
-            logger.info("AI phát hiện lỗi phần cứng máy in -> tự động hủy lệnh in kẹt trước khi hiện hướng dẫn vật lý.")
+                progress_cb(78, "Phát hiện lỗi phần cứng máy in — đang tự động hủy lệnh in bị kẹt...")
             doctor = PrinterDoctor()
             ok, removed, actions = doctor.clear_stuck_spool_queue()
             diagnosis.extra_notes.append(
@@ -562,7 +602,7 @@ class AIEngine:
 
         total = len(diagnosis.auto_fix_commands)
         for idx, cmd in enumerate(diagnosis.auto_fix_commands):
-            pct = 65 + int(((idx + 0.5) / total) * 32)
+            pct = 72 + int(((idx + 0.5) / total) * 26)
             if progress_cb:
                 progress_cb(pct, f"Đang kiểm tra an toàn & thực thi lệnh {idx + 1}/{total}...")
 

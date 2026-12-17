@@ -24,11 +24,18 @@ COLORS = {
     "danger_bg": ("#FEE2E2", "#450A0A"),
     "purple": ("#7C3AED", "#A78BFA"),
     "purple_hover": ("#6D28D9", "#8B5CF6"),
+    "teal": ("#0D9488", "#14B8A6"),
+    "teal_hover": ("#0F766E", "#0D9488"),
 }
 
 CATEGORY_BADGES = {
     "hardware": ("PHẦN CỨNG", "#DC2626", "#FEE2E2"),
     "printer": ("MÁY IN", "#D97706", "#FEF3C7"),
-    "network": ("MẠNG / DNS", "#0284C7", "#E0F2FE"),
+    "network": ("MẠNG / DNS / PROXY", "#0284C7", "#E0F2FE"),
+    "office": ("OFFICE / EXCEL / WORD", "#0D9488", "#CCFBF1"),
+    "driver": ("DRIVER / THIẾT BỊ", "#EA580C", "#FFEDD5"),
+    "storage": ("Ổ ĐĨA / LƯU TRỮ", "#B45309", "#FEF3C7"),
+    "security": ("BẢO MẬT / HỆ THỐNG", "#BE123C", "#FFE4E6"),
+    "app_crash": ("ỨNG DỤNG CRASH", "#9333EA", "#F3E8FF"),
     "software": ("PHẦN MỀM / WINDOWS", "#7C3AED", "#EDE9FE"),
 }
